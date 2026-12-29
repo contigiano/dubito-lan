@@ -34,7 +34,7 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
-  const filePath = path.join(__dirname, 'public', req.url === '/' ? 'index.html' : req.url);
+  const filePath = path.join(__dirname, req.url === '/' ? 'index.html' : req.url);
   fs.readFile(filePath, (err, data) => {
     if (err) {
       res.writeHead(404);
