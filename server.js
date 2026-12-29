@@ -5,6 +5,7 @@ const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const HOST_PIN = String(process.env.HOST_PIN || '1234').trim();
+const DOUBT_WINDOW_MS = 8000;
 
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -289,11 +290,8 @@ function playCardsForPlayer(player, cardIds) {
 
   clearTimers();
   doubtTimer = setTimeout(() => {
-    if (state.settings.rankMode === 'doubt') {
-      state.currentRank = nextRank(state.currentRank);
-    }
     advanceTurn();
-  }, 4000);
+  }, DOUBT_WINDOW_MS);
 }
 
 function resolveDoubt(doubter) {
@@ -318,7 +316,11 @@ function resolveDoubt(doubter) {
     takenCount,
     discardedText: ''
   };
-  state.currentRank = nextRank(state.currentRank);
+
+  if (state.settings.rankMode === 'doubt') {
+    state.currentRank = nextRank(state.currentRank);
+  }
+
   state.phase = 'reveal';
   state.log = isTruth
     ? `${doubter.name} ha dubitato invano!`
