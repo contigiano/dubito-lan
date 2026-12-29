@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>Dubito LAN - Contigiano The Games</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; background: #0f3d2e; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
+    .topbar { background: #09261d; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e634a; }
+    .brand { font-size: 13px; color: #f4c430; font-weight: 700; }
+    .btn { background: #f4c430; color: #111; border: none; border-radius: 10px; padding: 10px 14px; font-weight: 700; font-size: 15px; cursor: pointer; }
+    .btn:disabled { opacity: 0.4; cursor: not-allowed; }
+    .btn-red { background: #d63031; color: #fff; }
+    .btn-dark { background: #1e4d3b; color: #fff; }
+    .screen { padding: 16px; flex: 1; display: none; flex-direction: column; gap: 12px; max-width: 600px; width: 100%; margin: 0 auto; }
+    .screen.active { display: flex; }
+    .card-box { background: rgba(0,0,0,0.28); border: 1px solid #1e634a; border-radius: 14px; padding: 14px; }
+    input, select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #2e7d60; background: #0b2d22; color: #fff; font-size: 16px; margin-top: 6px; }
+    .check-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; cursor: pointer; }
+    .check-row input { width: auto; margin: 0; transform: scale(1.2); }
+    .players-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 8px; }
+    .player-pill { background: #124735; border: 1px solid #2b7a5e; border-radius: 10px; padding: 8px; text-align: center; font-size: 13px; }
+    .player-pill.turn { border-color: #f4c430; box-shadow: 0 0 8px #f4c430; }
+    .qr-box { text-align: center; background: #fff; color: #111; border-radius: 12px; padding: 10px; margin-top: 8px; }
+    .qr-box img { max-width: 170px; height: auto; display: block; margin: 0 auto 6px auto; }
+    .center-table { background: radial-gradient(circle, #186047, #0c3325); border: 2px solid #2b7a5e; border-radius: 16px; padding: 16px; text-align: center; position: relative; }
+    .watermark { position: absolute; bottom: 6px; right: 10px; font-size: 10px; opacity: 0.35; }
+    .hand { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 8px; }
+    .playing-card { width: 52px; height: 74px; background: #fff; color: #111; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-weight: 800; font-size: 18px; border: 2px solid #ccc; cursor: pointer; user-select: none; }
+    .playing-card.red { color: #d63031; }
+    .playing-card.selected { transform: translateY(-8px); border-color: #f4c430; box-shadow: 0 4px 10px rgba(244,196,48,0.6); }
+    .log { font-size: 14px; text-align: center; color: #ffeaa7; min-height: 20px; }
+    .modal-bg { position: fixed; inset: 0; background: rgba(0,0,0,0.75); display: none; align-items: center; justify-content: center; padding: 16px; }
+    .modal-bg.active { display: flex; }
+    .modal { background: #0d3628; border: 1px solid #f4c430; border-radius: 16px; padding: 18px; max-width: 420px; width: 100%; text-align: center; }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div><strong>DUBITO LAN</strong> <span class="brand">• Contigiano The Games</span></div>
+    <button class="btn btn-dark" style="padding:6px 10px;font-size:13px;" onclick="toggleRules(true)">Regole</button>
+  </div>
+  <div id="joinScreen" class="screen active">
+    <div class="card-box">
+      <h2 style="margin:0 0 6px 0;">Entra al tavolo</h2>
+      <p style="margin:0 0 10px 0;font-size:14px;opacity:.85;">Tutti sullo stesso Wi-Fi o hotspot.</p>
+      <label>Il tuo nome</label>
+      <input id="nameInput" placeholder="Es. Salvatore" maxlength="18">
+      <button class="btn" style="width:100%;margin-top:12px;" onclick="joinGame()">Entra in partita</button>
+      <p id="joinErr" style="color:#ff7675;font-size:14px;"></p>
+    </div>
+  </div>
+  <div id="lobbyScreen" class="screen">
+    <div class="card-box">
+      <h3 style="margin-top:0;">Sala d'attesa (<span id="lobbyCount">0</span>/10)</h3>
+      <div id="lobbyPlayers" class="players-grid"></div>
+    </div>
+    <div class="card-box" id="qrCard" style="display:none;">
+      <h4 style="margin:0;text-align:center;">Fai inquadrare questo QR agli amici</h4>
+      <div class="qr-box">
+        <img id="qrImg" alt="QR Code LAN">
+        <div id="qrUrl" style="font-size:13px;font-weight:700;word-break:break-all;"></div>
+      </div>
+    </div>
+    <div id="hostControls" class="card-box" style="display:none;">
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <button class="btn btn-dark" style="flex:1;" onclick="send({type:'addBot'})">+ Bot</button>
+        <button class="btn btn-dark" style="flex:1;" onclick="send({type:'removeBot'})">− Bot</button>
+      </div>
+      <label>Mazzo</label>
+      <select id="deckMode" onchange="updateSettings()">
+        <option value="auto">Auto (1 fino a 5 gi., 2 da 6+)</option>
+        <option value="1">1 mazzo (52 carte)</option>
+        <option value="2">2 mazzi (104 carte)</option>
+      </select>
+      <label style="display:block;margin-top:8px;">Cambio valore</label>
+      <select id="rankMode" onchange="updateSettings()">
+        <option value="doubt">Solo dopo DUBITO!</option>
+        <option value="round">A fine giro completo</option>
+      </select>
+      <label class="check-row">
+        <input type="checkbox" id="discardPoker" checked onchange="updateSettings()">
+        <span>Scarta Poker (4 carte uguali fuori dal gioco)</span>
+      </label>
+      <button id="startBtn" class="btn" style="width:100%;margin-top:12px;" onclick="send({type:'start'})">Inizia partita (min 3)</button>
+    </div>
+    <p id="waitText" style="text-align:center;opacity:.85;">In attesa che l'host avvii la partita...</p>
+  </div>
+  <div id="gameScreen" class="screen">
+    <div id="opponents" class="players-grid"></div>
+    <div class="center-table">
+      <div style="font-size:13px;opacity:.8;">Valore da dichiarare</div>
+      <div id="currentRank" style="font-size:38px;font-weight:900;color:#f4c430;">A</div>
+      <div style="font-size:14px;">Carte nel piatto: <strong id="pileCount">0</strong></div>
+      <div class="log" id="gameLog"></div>
+      <div id="doubtArea" style="margin-top:10px;display:none;">
+        <button class="btn btn-red" style="width:100%;" onclick="send({type:'doubt'})">DUBITO!</button>
+      </div>
+      <div class="watermark">Contigiano The Games</div>
+    </div>
+    <div class="card-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <strong>Le tue carte (<span id="myCount">0</span>)</strong>
+        <button id="playBtn" class="btn" onclick="playSelected()" disabled>Gioca selezionate</button>
+      </div>
+      <div id="myHand" class="hand"></div>
+    </div>
+  </div>
+  <div id="revealModal" class="modal-bg">
+    <div class="modal">
+      <h3 id="revealTitle" style="margin-top:0;color:#f4c430;"></h3>
+      <div id="revealCards" class="hand" style="margin:12px 0;"></div>
+      <p id="revealText"></p>
+      <button id="restartBtn" class="btn" style="display:none;margin-top:10px;" onclick="send({type:'restart'})">Nuova partita</button>
+    </div>
+  </div>
+  <div id="rulesModal" class="modal-bg">
+    <div class="modal" style="text-align:left;">
+      <h3 style="margin-top:0;color:#f4c430;">Regole di Dubito</h3>
+      <ul style="font-size:14px;padding-left:18px;line-height:1.5;">
+        <li>Si gioca da 3 a 10 giocatori con 1 o 2 mazzi da 52 carte.</li>
+        <li>Al tuo turno giochi da 1 a 4 carte coperte dichiarando il valore richiesto.</li>
+        <li>Entro 4 secondi chiunque può premere <strong>DUBITO!</strong>.</li>
+        <li>Se chi ha giocato bluffava prende tutto il piatto; se diceva la verità lo prende chi ha dubitato.</li>
+        <li><strong>Scarto dei Poker (opzionale):</strong> se hai 4 carte uguali in mano, vengono scartate automaticamente fuori dal gioco.</li>
+        <li>Vince chi resta per primo senza carte in mano.</li>
+      </ul>
+      <div style="font-size:12px;opacity:.7;text-align:center;">© Contigiano The Games</div>
+      <button class="btn" style="width:100%;margin-top:10px;" onclick="toggleRules(false)">Chiudi</button>
+    </div>
+  </div>
+  <script>
+    let ws, selectedIds = new Set(), lastState = null;
+    fetch('/info').then(r => r.json()).then(info => {
+      if (info && info.qr) {
+        document.getElementById('qrImg').src = info.qr;
+        document.getElementById('qrUrl').textContent = info.url;
+        document.getElementById('qrCard').style.display = 'block';
+      }
+    }).catch(() => {});
+    function connect() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${proto}://${location.host}`);
+      ws.onmessage = e => {
+        const msg = JSON.parse(e.data);
+        if (msg.type === 'error') { document.getElementById('joinErr').textContent = msg.message; return; }
+        if (msg.type === 'state') { lastState = msg; render(msg); }
+      };
+    }
+    function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+    function joinGame() {
+      const name = document.getElementById('nameInput').value.trim();
+      if (!name) return;
+      if (!ws || ws.readyState !== 1) connect();
+      const trySend = () => { if (ws.readyState === 1) send({ type: 'join', name }); else setTimeout(trySend, 100); };
+      trySend();
+    }
+    function updateSettings() {
+      send({
+        type: 'setSettings',
+        deckMode: document.getElementById('deckMode').value,
+        rankMode: document.getElementById('rankMode').value,
+        discardPoker: document.getElementById('discardPoker').checked
+      });
+    }
+    function toggleCard(id) {
+      if (selectedIds.has(id)) selectedIds.delete(id);
+      else if (selectedIds.size < 4) selectedIds.add(id);
+      renderHand();
+    }
+    function playSelected() {
+      if (!selectedIds.size) return;
+      send({ type: 'play', cardIds: Array.from(selectedIds) });
+      selectedIds.clear();
+    }
+    function toggleRules(show) { document.getElementById('rulesModal').classList.toggle('active', show); }
+    function cardHTML(c, selectable = false) {
+      const isRed = c.suit === '♥' || c.suit === '♦';
+      const sel = selectedIds.has(c.id) ? 'selected' : '';
+      return `<div class="playing-card ${isRed ? 'red' : ''} ${sel}" ${selectable ? `onclick="toggleCard('${c.id}')"` : ''}>${c.rank}<br>${c.suit}</div>`;
+    }
+    function renderHand() {
+      if (!lastState) return;
+      document.getElementById('myHand').innerHTML = lastState.yourHand.map(c => cardHTML(c, true)).join('');
+      const isMyTurn = lastState.phase === 'playing' && lastState.turnPlayerId === lastState.youId;
+      document.getElementById('playBtn').disabled = !isMyTurn || selectedIds.size === 0;
+    }
+    function render(s) {
+      document.getElementById('joinScreen').classList.remove('active');
+      document.getElementById('lobbyScreen').classList.toggle('active', s.phase === 'lobby');
+      document.getElementById('gameScreen').classList.toggle('active', s.phase !== 'lobby');
+      const isHost = s.youId === s.hostId;
+      if (s.phase === 'lobby') {
+        document.getElementById('lobbyCount').textContent = s.players.length;
+        document.getElementById('lobbyPlayers').innerHTML = s.players.map(p =>
+          `<div class="player-pill">${p.name}${p.isBot ? ' 🤖' : ''}${p.id === s.hostId ? ' 👑' : ''}</div>`
+        ).join('');
+        document.getElementById('hostControls').style.display = isHost ? 'block' : 'none';
+        document.getElementById('waitText').style.display = isHost ? 'none' : 'block';
+        document.getElementById('startBtn').disabled = s.players.length < 3;
+        document.getElementById('discardPoker').checked = s.settings.discardPoker;
+        return;
+      }
+      document.getElementById('opponents').innerHTML = s.players.map(p =>
+        `<div class="player-pill ${p.id === s.turnPlayerId ? 'turn' : ''}">${p.name}<br><strong>${p.cardCount} carte</strong></div>`
+      ).join('');
+      document.getElementById('currentRank').textContent = s.currentRank;
+      document.getElementById('pileCount').textContent = s.pileCount;
+      document.getElementById('gameLog').textContent = s.log;
+      document.getElementById('myCount').textContent = s.yourHand.length;
+      document.getElementById('doubtArea').style.display = (s.phase === 'doubt_window' && s.lastPlay && s.lastPlay.playerId !== s.youId) ? 'block' : 'none';
+      renderHand();
+      const modal = document.getElementById('revealModal');
+      if (s.phase === 'reveal' && s.doubtResult) {
+        modal.classList.add('active');
+        document.getElementById('revealTitle').textContent = s.doubtResult.isTruth ? 'ERA VERO!' : 'BLUFF SCOPERTO!';
+        document.getElementById('revealCards').innerHTML = s.doubtResult.cards.map(c => cardHTML(c, false)).join('');
+        document.getElementById('revealText').textContent = `${s.doubtResult.loserName} prende ${s.doubtResult.takenCount} carte${s.doubtResult.discardedText || ''}.`;
+        document.getElementById('restartBtn').style.display = 'none';
+      } else if (s.phase === 'ended') {
+        modal.classList.add('active');
+        document.getElementById('revealTitle').textContent = 'PARTITA FINITA!';
+        document.getElementById('revealCards').innerHTML = '';
+        document.getElementById('revealText').textContent = `Ha vinto ${s.winner}!`;
+        document.getElementById('restartBtn').style.display = isHost ? 'inline-block' : 'none';
+      } else {
+        modal.classList.remove('active');
+      }
+    }
+    connect();
+  </script>
+</body>
+</html>
