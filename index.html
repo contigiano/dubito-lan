@@ -87,7 +87,7 @@
         <input type="checkbox" id="discardPoker" checked onchange="updateSettings()">
         <span>Scarta Poker (4 carte uguali fuori dal gioco)</span>
       </label>
-      <button id="startBtn" class="btn" style="width:100%;margin-top:12px;" onclick="send({type:'start'})">Inizia partita (min 3)</button>
+      <button id="startBtn" class="btn" style="width:100%;margin-top:12px;" onclick="startGameCmd()">Inizia partita (min 3)</button>
     </div>
     <p id="waitText" style="text-align:center;opacity:.85;">In attesa che l'host avvii la partita...</p>
   </div>
@@ -117,7 +117,7 @@
     <div class="card-box" id="host-login">
       <h4 style="margin:0 0 6px 0;">Controllo Host (PIN)</h4>
       <div style="display:flex;gap:8px;align-items:center;">
-        <input id="host-pin-input" type="password" placeholder="PIN Host" style="margin-top:0;">
+        <input id="host-pin-input" type="password" placeholder="PIN Host" autocomplete="off" style="margin-top:0;">
         <button id="claim-host-btn" class="btn btn-sm" type="button">Prendi controllo</button>
       </div>
       <div id="hostStatusMsg" style="font-size:13px;margin-top:6px;color:#ffeaa7;"></div>
@@ -164,10 +164,7 @@
 
   <script>
     let ws, selectedIds = new Set(), lastState = null, isAdminHost = false;
-    const PIN_KEY = 'dubito_host_pin';
     const pinInput = document.getElementById('host-pin-input');
-    const savedPin = localStorage.getItem(PIN_KEY);
-    if (savedPin) pinInput.value = savedPin;
 
     fetch('/info').then(r => r.json()).then(info => {
       if (info && info.qr) {
@@ -180,10 +177,6 @@
     function connect() {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${proto}://${location.host}`);
-      ws.onopen = () => {
-        const currentPin = pinInput.value.trim();
-        if (currentPin) sendHostCmd('claim_host', { pin: currentPin });
-      };
       ws.onmessage = e => {
         let msg;
         try { msg = JSON.parse(e.data); } catch { return; }
@@ -197,6 +190,11 @@
       if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
     }
 
+    function startGameCmd() {
+      const pin = pinInput.value.trim();
+      send({ type: 'start', pin });
+    }
+
     function sendHostCmd(type, extra = {}) {
       if (!ws || ws.readyState !== 1) return;
       ws.send(JSON.stringify({ type, ...extra }));
@@ -204,7 +202,6 @@
 
     document.getElementById('claim-host-btn').addEventListener('click', () => {
       const pin = pinInput.value.trim();
-      localStorage.setItem(PIN_KEY, pin);
       if (!ws || ws.readyState !== 1) {
         connect();
         setTimeout(() => sendHostCmd('claim_host', { pin }), 250);
@@ -240,7 +237,7 @@
         document.getElementById('host-panel').style.display = isAdminHost ? 'block' : 'none';
         document.getElementById('hostStatusMsg').textContent = isAdminHost
           ? 'Controllo Host attivo.'
-          : 'PIN non valido o non impostato.';
+          : 'Controllo Host non attivo o PIN non valido.';
         if (lastState) render(lastState);
       }
       if (data.type === 'kicked') {
