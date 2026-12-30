@@ -16,17 +16,54 @@
     .btn-sm { padding: 6px 10px; font-size: 13px; border-radius: 8px; }
     .screen { padding: 16px; flex: 1; display: none; flex-direction: column; gap: 12px; max-width: 600px; width: 100%; margin: 0 auto; }
     .screen.active { display: flex; }
-    .card-box { background: rgba(0,0,0,0.28); border: 1px solid #1e634a; border-radius: 14px; padding: 14px; }
+    .card-box { background: rgba(0,0,0,0.28); border: 1px solid #1e634a; border-radius: 14px; padding: 14px; transition: border-color 0.2s ease, box-shadow 0.2s ease; }
+    .card-box.my-turn-box { border-color: #f4c430; box-shadow: 0 0 16px rgba(244,196,48,0.45); }
     input, select { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid #2e7d60; background: #0b2d22; color: #fff; font-size: 16px; margin-top: 6px; }
     .check-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 14px; cursor: pointer; }
     .check-row input { width: auto; margin: 0; transform: scale(1.2); }
-    .players-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(105px, 1fr)); gap: 8px; }
-    .player-pill { background: #124735; border: 1px solid #2b7a5e; border-radius: 10px; padding: 8px; text-align: center; font-size: 13px; }
-    .player-pill.turn { border-color: #f4c430; box-shadow: 0 0 8px #f4c430; }
+    .players-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 8px; }
+    .player-pill { background: #124735; border: 1px solid #2b7a5e; border-radius: 10px; padding: 8px; text-align: center; font-size: 13px; position: relative; }
+    .player-pill.turn { background: #1d6b4f; border: 2px solid #f4c430; box-shadow: 0 0 12px rgba(244,196,48,0.85); animation: turnPulse 1.3s ease-in-out infinite; }
+    @keyframes turnPulse {
+      0%, 100% { transform: scale(1); }
+      50% { transform: scale(1.03); }
+    }
+    .turn-chip { display: inline-block; background: #f4c430; color: #111; font-size: 10px; font-weight: 900; padding: 2px 6px; border-radius: 999px; margin-bottom: 4px; letter-spacing: 0.5px; }
+    .you-chip { display: inline-block; background: rgba(255,255,255,0.16); color: #ffeaa7; font-size: 10px; font-weight: 700; padding: 1px 6px; border-radius: 999px; margin-left: 4px; }
+    .turn-banner { background: linear-gradient(90deg, #165942, #0d3a2b); border: 2px solid #f4c430; border-radius: 14px; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 10px; box-shadow: 0 6px 18px rgba(0,0,0,0.35); }
+    .turn-banner.is-mine { background: linear-gradient(90deg, #f4c430, #e0a800); color: #111; border-color: #fff; }
+    .turn-banner-label { font-size: 11px; font-weight: 800; letter-spacing: 1px; text-transform: uppercase; opacity: 0.85; }
+    .turn-banner-name { font-size: 20px; font-weight: 950; line-height: 1.1; }
+    .turn-banner-tag { font-size: 12px; font-weight: 800; padding: 5px 10px; border-radius: 999px; background: rgba(0,0,0,0.32); color: #ffeaa7; white-space: nowrap; }
+    .turn-banner.is-mine .turn-banner-tag { background: #111; color: #f4c430; }
     .qr-box { text-align: center; background: #fff; color: #111; border-radius: 12px; padding: 10px; margin-top: 8px; }
     .qr-box img { max-width: 170px; height: auto; display: block; margin: 0 auto 6px auto; }
-    .center-table { background: radial-gradient(circle, #186047, #0c3325); border: 2px solid #2b7a5e; border-radius: 16px; padding: 16px; text-align: center; position: relative; }
+    .center-table { background: radial-gradient(circle, #186047, #0c3325); border: 2px solid #2b7a5e; border-radius: 16px; padding: 16px; text-align: center; position: relative; overflow: hidden; }
     .watermark { position: absolute; bottom: 6px; right: 10px; font-size: 10px; opacity: 0.35; }
+    .pile-visual { position: relative; width: 140px; height: 86px; margin: 10px auto 4px auto; }
+    .pile-card { position: absolute; left: 50%; top: 4px; width: 54px; height: 76px; border-radius: 8px; border: 2px solid #f4c430; background: repeating-linear-gradient(45deg, #124735, #124735 6px, #0b2d22 6px, #0b2d22 12px); box-shadow: 0 4px 10px rgba(0,0,0,0.45); transform: translateX(-50%); transition: transform 0.28s ease, opacity 0.25s ease; }
+    .pile-visual.pulse .pile-card { transform: translateX(-50%) scale(1.08) translateY(-6px); }
+    .throw-anim { position: fixed; left: 50%; top: 34%; transform: translate(-50%, -50%) scale(0.7); z-index: 75; pointer-events: none; opacity: 0; text-align: center; background: rgba(9, 38, 29, 0.94); border: 2px solid #f4c430; border-radius: 18px; padding: 14px 22px; box-shadow: 0 14px 30px rgba(0,0,0,0.6); }
+    .throw-anim.show { animation: throwBurst 1.35s cubic-bezier(0.22, 1, 0.36, 1) forwards; }
+    .throw-count { font-size: 34px; font-weight: 900; color: #f4c430; line-height: 1.05; }
+    .throw-sub { font-size: 14px; font-weight: 700; color: #ffeaa7; margin-top: 4px; }
+    .throw-cards { display: flex; justify-content: center; gap: 6px; margin-top: 8px; }
+    .throw-mini { width: 30px; height: 42px; border-radius: 5px; border: 2px solid #f4c430; background: repeating-linear-gradient(45deg, #124735, #124735 4px, #0b2d22 4px, #0b2d22 8px); }
+    @keyframes throwBurst {
+      0% { opacity: 0; transform: translate(-50%, 26%) scale(0.65); }
+      18% { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
+      75% { opacity: 1; transform: translate(-50%, -58%) scale(1); }
+      100% { opacity: 0; transform: translate(-50%, -82%) scale(0.92); }
+    }
+    .doubt-banner { position: fixed; left: 50%; top: 24%; transform: translateX(-50%) scale(0.85); z-index: 82; pointer-events: none; opacity: 0; width: min(92vw, 430px); text-align: center; background: linear-gradient(150deg, #b71c1c, #5f0f13); border: 3px solid #f4c430; border-radius: 20px; padding: 16px 20px; box-shadow: 0 18px 40px rgba(0,0,0,0.75); transition: opacity 0.22s ease, transform 0.22s ease; }
+    .doubt-banner.show { opacity: 1; transform: translateX(-50%) scale(1); }
+    .doubt-tag { font-size: 13px; letter-spacing: 2px; font-weight: 900; color: #ffeaa7; }
+    .doubt-name { font-size: 36px; font-weight: 950; color: #fff; text-transform: uppercase; line-height: 1.08; margin-top: 2px; text-shadow: 0 3px 10px rgba(0,0,0,0.55); }
+    .doubt-target { font-size: 13px; color: #ffd166; margin-top: 6px; font-weight: 700; }
+    .doubt-timer-box { margin-top: 10px; display: none; }
+    .doubt-timer-text { font-size: 14px; font-weight: 800; color: #ff7675; margin-bottom: 6px; }
+    .doubt-bar-track { width: 100%; height: 10px; background: rgba(0,0,0,0.35); border-radius: 999px; overflow: hidden; border: 1px solid rgba(255,255,255,0.2); margin-bottom: 10px; }
+    .doubt-bar-fill { height: 100%; width: 100%; background: linear-gradient(90deg, #f4c430, #d63031); transition: width 0.1s linear; }
     .hand { display: flex; flex-wrap: wrap; gap: 6px; justify-content: center; margin-top: 8px; }
     .playing-card { width: 52px; height: 74px; background: #fff; color: #111; border-radius: 8px; display: flex; flex-direction: column; justify-content: center; align-items: center; font-weight: 800; font-size: 18px; border: 2px solid #ccc; cursor: pointer; user-select: none; }
     .playing-card.red { color: #d63031; }
@@ -36,12 +73,37 @@
     .modal-bg.active { display: flex; }
     .modal { background: #0d3628; border: 1px solid #f4c430; border-radius: 16px; padding: 18px; max-width: 420px; width: 100%; text-align: center; }
     .admin-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.12); font-size: 14px; }
+    .poker-toast { position: fixed; left: 50%; top: 18%; transform: translateX(-50%) scale(0.85); background: linear-gradient(145deg, #1b5e46, #09261d); border: 2px solid #f4c430; border-radius: 18px; padding: 16px 20px; z-index: 85; text-align: center; box-shadow: 0 14px 34px rgba(0,0,0,0.65); opacity: 0; pointer-events: none; transition: opacity 0.25s ease, transform 0.25s ease; min-width: 260px; max-width: 90vw; }
+    .poker-toast.show { opacity: 1; transform: translateX(-50%) scale(1); }
+    .poker-badge { display: inline-block; background: #f4c430; color: #111; font-weight: 900; font-size: 15px; padding: 4px 12px; border-radius: 999px; margin-top: 6px; }
+    .poker-mini-cards { display: flex; justify-content: center; gap: 6px; margin-top: 10px; }
+    .poker-mini-card { width: 38px; height: 54px; background: #fff; color: #111; border-radius: 6px; font-weight: 800; font-size: 13px; display: flex; flex-direction: column; align-items: center; justify-content: center; border: 2px solid #f4c430; }
+    .poker-mini-card.red { color: #d63031; }
   </style>
 </head>
 <body>
   <div class="topbar">
     <div><strong>DUBITO LAN</strong> <span class="brand">• Contigiano The Games</span></div>
     <button class="btn btn-dark" style="padding:6px 10px;font-size:13px;" onclick="toggleRules(true)">Regole</button>
+  </div>
+
+  <div id="throwAnim" class="throw-anim" aria-hidden="true">
+    <div id="throwCount" class="throw-count">×1</div>
+    <div id="throwSub" class="throw-sub">Carte lanciate sul banco</div>
+    <div id="throwCards" class="throw-cards"></div>
+  </div>
+
+  <div id="doubtBanner" class="doubt-banner" aria-live="polite">
+    <div class="doubt-tag">HA DUBITATO</div>
+    <div id="doubtBannerName" class="doubt-name">GIOCATORE</div>
+    <div id="doubtBannerTarget" class="doubt-target"></div>
+  </div>
+
+  <div id="pokerToast" class="poker-toast" aria-live="polite">
+    <div style="font-size:12px;letter-spacing:1px;color:#ffeaa7;font-weight:700;">CHE FORTUNA!</div>
+    <div id="pokerToastTitle" style="font-size:18px;font-weight:800;margin-top:2px;"></div>
+    <div id="pokerToastBadge" class="poker-badge">POKER − 4</div>
+    <div id="pokerToastCards" class="poker-mini-cards"></div>
   </div>
 
   <div id="joinScreen" class="screen active">
@@ -93,20 +155,37 @@
   </div>
 
   <div id="gameScreen" class="screen">
+    <div id="turnBanner" class="turn-banner">
+      <div>
+        <div class="turn-banner-label">Turno di tiro carte</div>
+        <div id="turnBannerName" class="turn-banner-name">—</div>
+      </div>
+      <div id="turnBannerTag" class="turn-banner-tag">IN CORSO</div>
+    </div>
     <div id="opponents" class="players-grid"></div>
     <div class="center-table">
       <div style="font-size:13px;opacity:.8;">Valore da dichiarare</div>
       <div id="currentRank" style="font-size:38px;font-weight:900;color:#f4c430;">A</div>
       <div style="font-size:14px;">Carte nel piatto: <strong id="pileCount">0</strong></div>
+      <div id="pileVisual" class="pile-visual" aria-hidden="true"></div>
       <div class="log" id="gameLog"></div>
-      <div id="doubtArea" style="margin-top:10px;display:none;">
+      <div id="doubtTimerBox" class="doubt-timer-box">
+        <div id="doubtTimerText" class="doubt-timer-text">Tempo per DUBITO: 6s</div>
+        <div class="doubt-bar-track">
+          <div id="doubtBarFill" class="doubt-bar-fill"></div>
+        </div>
+      </div>
+      <div id="doubtArea" style="margin-top:4px;display:none;">
         <button class="btn btn-red" style="width:100%;" onclick="send({type:'doubt'})">DUBITO!</button>
       </div>
       <div class="watermark">Contigiano The Games</div>
     </div>
-    <div class="card-box">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>Le tue carte (<span id="myCount">0</span>)</strong>
+    <div id="myHandBox" class="card-box">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+        <div>
+          <strong>Le tue carte (<span id="myCount">0</span>)</strong>
+          <div id="myTurnHint" style="font-size:12px;color:#ffeaa7;margin-top:2px;"></div>
+        </div>
         <button id="playBtn" class="btn" onclick="playSelected()" disabled>Gioca selezionate</button>
       </div>
       <div id="myHand" class="hand"></div>
@@ -152,7 +231,7 @@
       <ul style="font-size:14px;padding-left:18px;line-height:1.5;">
         <li>Si gioca da 3 a 10 giocatori con 1 o 2 mazzi da 52 carte.</li>
         <li>Al tuo turno giochi da 1 a 4 carte coperte dichiarando il valore richiesto.</li>
-        <li>Entro 4 secondi chiunque può premere <strong>DUBITO!</strong>.</li>
+        <li>Entro 6 secondi chiunque può premere <strong>DUBITO!</strong>.</li>
         <li>Se chi ha giocato bluffava prende tutto il piatto; se diceva la verità lo prende chi ha dubitato.</li>
         <li><strong>Scarto dei Poker (opzionale):</strong> se hai 4 carte uguali in mano, vengono scartate automaticamente fuori dal gioco.</li>
         <li>Vince chi resta per primo senza carte in mano.</li>
@@ -163,7 +242,9 @@
   </div>
 
   <script>
-    let ws, selectedIds = new Set(), lastState = null, isAdminHost = false;
+    let ws, selectedIds = new Set(), lastState = null, isAdminHost = false, lastPileCount = 0;
+    let pokerToastTimer = null, doubtCountdownInterval = null, throwAnimTimer = null, doubtBannerTimer = null;
+    let lastPlayAnimId = null, lastDoubtBannerId = null;
     const pinInput = document.getElementById('host-pin-input');
 
     fetch('/info').then(r => r.json()).then(info => {
@@ -182,6 +263,7 @@
         try { msg = JSON.parse(e.data); } catch { return; }
         if (msg.type === 'error') { document.getElementById('joinErr').textContent = msg.message; return; }
         if (msg.type === 'state') { lastState = msg; render(msg); return; }
+        if (msg.type === 'poker_discard') { showPokerPopup(msg); return; }
         handleAdminMessage(msg);
       };
     }
@@ -210,162 +292,12 @@
       }
     });
 
-    function renderAdminPlayers(players = []) {
-      const box = document.getElementById('players-admin-list');
+    function triggerThrowAnim(playAnim) {
+      if (!playAnim || !playAnim.id || playAnim.id === lastPlayAnimId) return;
+      lastPlayAnimId = playAnim.id;
+
+      const box = document.getElementById('throwAnim');
       if (!box) return;
-      box.innerHTML = '';
-      players.forEach(p => {
-        const row = document.createElement('div');
-        row.className = 'admin-row';
-        const label = document.createElement('span');
-        label.textContent = `${p.name}${p.isBot ? ' (Bot)' : ''}`;
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'btn btn-sm btn-red';
-        btn.textContent = 'Caccia';
-        btn.onclick = () => sendHostCmd('kick', { targetId: p.id, targetName: p.name });
-        row.appendChild(label);
-        row.appendChild(btn);
-        box.appendChild(row);
-      });
-    }
-
-    function handleAdminMessage(data) {
-      if (!data) return;
-      if (data.type === 'host_status') {
-        isAdminHost = !!data.isHost;
-        document.getElementById('host-panel').style.display = isAdminHost ? 'block' : 'none';
-        document.getElementById('hostStatusMsg').textContent = isAdminHost
-          ? 'Controllo Host attivo.'
-          : 'Controllo Host non attivo o PIN non valido.';
-        if (lastState) render(lastState);
-      }
-      if (data.type === 'kicked') {
-        alert('Sei stato rimosso dal tavolo dall’host.');
-        location.reload();
-      }
-      if (data.type === 'blocked_rejoin') {
-        document.getElementById('joinErr').textContent = data.message;
-        alert(data.message);
-      }
-      if (data.type === 'admin_state') {
-        const bannedBox = document.getElementById('banned-admin-list');
-        bannedBox.innerHTML = '';
-        (data.bannedNames || []).forEach(name => {
-          const row = document.createElement('div');
-          row.className = 'admin-row';
-          const label = document.createElement('span');
-          label.textContent = name;
-          const btn = document.createElement('button');
-          btn.type = 'button';
-          btn.className = 'btn btn-sm';
-          btn.textContent = 'Riammetti';
-          btn.onclick = () => sendHostCmd('allow_rejoin', { name });
-          row.appendChild(label);
-          row.appendChild(btn);
-          bannedBox.appendChild(row);
-        });
-      }
-    }
-
-    function joinGame() {
-      const name = document.getElementById('nameInput').value.trim();
-      if (!name) return;
-      document.getElementById('joinErr').textContent = '';
-      if (!ws || ws.readyState !== 1) connect();
-      const trySend = () => { if (ws.readyState === 1) send({ type: 'join', name }); else setTimeout(trySend, 100); };
-      trySend();
-    }
-
-    function updateSettings() {
-      send({
-        type: 'setSettings',
-        deckMode: document.getElementById('deckMode').value,
-        rankMode: document.getElementById('rankMode').value,
-        discardPoker: document.getElementById('discardPoker').checked
-      });
-    }
-
-    function toggleCard(id) {
-      if (selectedIds.has(id)) selectedIds.delete(id);
-      else if (selectedIds.size < 4) selectedIds.add(id);
-      renderHand();
-    }
-
-    function playSelected() {
-      if (!selectedIds.size) return;
-      send({ type: 'play', cardIds: Array.from(selectedIds) });
-      selectedIds.clear();
-    }
-
-    function toggleRules(show) { document.getElementById('rulesModal').classList.toggle('active', show); }
-
-    function cardHTML(c, selectable = false) {
-      const isRed = c.suit === '♥' || c.suit === '♦';
-      const sel = selectedIds.has(c.id) ? 'selected' : '';
-      return `<div class="playing-card ${isRed ? 'red' : ''} ${sel}" ${selectable ? `onclick="toggleCard('${c.id}')"` : ''}>${c.rank}<br>${c.suit}</div>`;
-    }
-
-    function renderHand() {
-      if (!lastState) return;
-      document.getElementById('myHand').innerHTML = (lastState.yourHand || []).map(c => cardHTML(c, true)).join('');
-      const isMyTurn = lastState.phase === 'playing' && lastState.turnPlayerId === lastState.youId;
-      document.getElementById('playBtn').disabled = !isMyTurn || selectedIds.size === 0;
-    }
-
-    function render(s) {
-      const players = (s.state && s.state.players) || s.players || [];
-      const phase = (s.state && s.state.phase) || s.phase || 'lobby';
-      document.getElementById('joinScreen').classList.remove('active');
-      document.getElementById('lobbyScreen').classList.toggle('active', phase === 'lobby');
-      document.getElementById('gameScreen').classList.toggle('active', phase !== 'lobby');
-
-      const isHost = isAdminHost || (s.youId && s.youId === s.hostId);
-      if (isAdminHost) {
-        renderAdminPlayers(players);
-      }
-
-      if (phase === 'lobby') {
-        document.getElementById('lobbyCount').textContent = players.length;
-        document.getElementById('lobbyPlayers').innerHTML = players.map(p =>
-          `<div class="player-pill">${p.name}${p.isBot ? ' 🤖' : ''}${p.id === s.hostId ? ' 👑' : ''}</div>`
-        ).join('');
-        document.getElementById('hostControls').style.display = isHost ? 'block' : 'none';
-        document.getElementById('waitText').style.display = isHost ? 'none' : 'block';
-        document.getElementById('startBtn').disabled = players.length < 3;
-        if (s.settings) document.getElementById('discardPoker').checked = s.settings.discardPoker;
-        return;
-      }
-
-      document.getElementById('opponents').innerHTML = players.map(p =>
-        `<div class="player-pill ${p.id === s.turnPlayerId ? 'turn' : ''}">${p.name}<br><strong>${p.cardCount ?? p.cardsCount ?? 0} carte</strong></div>`
-      ).join('');
-      document.getElementById('currentRank').textContent = s.currentRank || 'A';
-      document.getElementById('pileCount').textContent = s.pileCount || 0;
-      document.getElementById('gameLog').textContent = s.log || '';
-      document.getElementById('myCount').textContent = (s.yourHand || []).length;
-      document.getElementById('doubtArea').style.display = (s.phase === 'doubt_window' && s.lastPlay && s.lastPlay.playerId !== s.youId) ? 'block' : 'none';
-      renderHand();
-
-      const modal = document.getElementById('revealModal');
-      if (s.phase === 'reveal' && s.doubtResult) {
-        modal.classList.add('active');
-        document.getElementById('revealTitle').textContent = s.doubtResult.isTruth ? 'ERA VERO!' : 'BLUFF SCOPERTO!';
-        document.getElementById('revealCards').innerHTML = s.doubtResult.cards.map(c => cardHTML(c, false)).join('');
-        document.getElementById('revealText').textContent = `${s.doubtResult.loserName} prende ${s.doubtResult.takenCount} carte${s.doubtResult.discardedText || ''}.`;
-        document.getElementById('restartBtn').style.display = 'none';
-      } else if (s.phase === 'ended') {
-        modal.classList.add('active');
-        document.getElementById('revealTitle').textContent = 'PARTITA FINITA!';
-        document.getElementById('revealCards').innerHTML = '';
-        document.getElementById('revealText').textContent = `Ha vinto ${s.winner}!`;
-        document.getElementById('restartBtn').style.display = isHost ? 'inline-block' : 'none';
-      } else {
-        modal.classList.remove('active');
-      }
-    }
-
-    connect();
-  </script>
-</body>
-</html>
+      const count = Math.max(1, Number(playAnim.count) || 1);
+      document.getElementById('throwCount').textContent = `×${count}`;
+      document.getElementById('throwSub').textContent = `${playAnim.playerName || 'Giocatore'} lancia ${count}
