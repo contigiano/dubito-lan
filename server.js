@@ -3,7 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { WebSocketServer } = require('ws');
 
-const PORT = process.env.PORT || 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const HOST_PIN = String(process.env.HOST_PIN || '1234').trim();
 const DOUBT_WINDOW_MS = 6000;
 
@@ -457,6 +457,7 @@ function dealGame() {
 wss.on('connection', (ws) => {
   ws.isAdminHost = false;
   let currentPlayer = null;
+  console.log('[WS] Nuova connessione');
 
   ws.on('message', (raw) => {
     let msg;
@@ -487,6 +488,7 @@ wss.on('connection', (ws) => {
 
     if (msg.type === 'join') {
       const name = normalizeName(msg.name);
+      console.log('[WS] join ricevuto:', name);
       if (!name) return;
 
       const lower = name.toLowerCase();
@@ -649,6 +651,6 @@ wss.on('connection', (ws) => {
   });
 });
 
-server.listen(PORT, () => {
+server.listen(PORT, '0.0.0.0', () => {
   console.log(`Server Dubito in ascolto sulla porta ${PORT}`);
 });
