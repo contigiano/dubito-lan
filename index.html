@@ -244,7 +244,8 @@
   <script>
     let ws, selectedIds = new Set(), lastState = null, isAdminHost = false, lastPileCount = 0;
     let pokerToastTimer = null, doubtCountdownInterval = null, throwAnimTimer = null, doubtBannerTimer = null;
-    let lastPlayAnimId = null, lastDoubtBannerId = null;
+    let lastPlayAnimId = null, lastDoubtBannerId = null, reconnectTimer = null;
+    let pendingJoinName = null, pendingHostPin = null;
     const pinInput = document.getElementById('host-pin-input');
 
     fetch('/info').then(r => r.json()).then(info => {
@@ -256,8 +257,26 @@
     }).catch(() => {});
 
     function connect() {
+      if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${proto}://${location.host}`);
+
+      ws.onopen = () => {
+        if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
+        const errEl = document.getElementById('joinErr');
+        if (errEl && errEl.textContent === 'Connessione al tavolo...') errEl.textContent = '';
+        if (pendingJoinName) {
+          const name = pendingJoinName;
+          pendingJoinName = null;
+          send({ type: 'join', name });
+        }
+        if (pendingHostPin !== null) {
+          const pin = pendingHostPin;
+          pendingHostPin = null;
+          send({ type: 'claim_host', pin });
+        }
+      };
+
       ws.onmessage = e => {
         let msg;
         try { msg = JSON.parse(e.data); } catch { return; }
@@ -266,38 +285,21 @@
         if (msg.type === 'poker_discard') { showPokerPopup(msg); return; }
         handleAdminMessage(msg);
       };
+
+      ws.onclose = () => {
+        ws = null;
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connect();
+          }, 1500);
+        }
+      };
+
+      ws.onerror = () => {
+        document.getElementById('joinErr').textContent = 'Connessione al server in corso o interrotta...';
+      };
     }
 
     function send(obj) {
-      if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
-    }
-
-    function startGameCmd() {
-      const pin = pinInput.value.trim();
-      send({ type: 'start', pin });
-    }
-
-    function sendHostCmd(type, extra = {}) {
-      if (!ws || ws.readyState !== 1) return;
-      ws.send(JSON.stringify({ type, ...extra }));
-    }
-
-    document.getElementById('claim-host-btn').addEventListener('click', () => {
-      const pin = pinInput.value.trim();
-      if (!ws || ws.readyState !== 1) {
-        connect();
-        setTimeout(() => sendHostCmd('claim_host', { pin }), 250);
-      } else {
-        sendHostCmd('claim_host', { pin });
-      }
-    });
-
-    function triggerThrowAnim(playAnim) {
-      if (!playAnim || !playAnim.id || playAnim.id === lastPlayAnimId) return;
-      lastPlayAnimId = playAnim.id;
-
-      const box = document.getElementById('throwAnim');
-      if (!box) return;
-      const count = Math.max(1, Number(playAnim.count) || 1);
-      document.getElementById('throwCount').textContent = `×${count}`;
-      document.getElementById('throwSub').textContent = `${playAnim.playerName || 'Giocatore'} lancia ${count}
+ 
