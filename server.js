@@ -1,195 +1,155 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
-const { WebSocketServer } = require('ws');
+const crypto = require('crypto');
 
 const PORT = Number(process.env.PORT) || 3000;
-const HOST_PIN = String(process.env.HOST_PIN || '1234').trim();
-const DOUBT_WINDOW_MS = 6000;
+const RAW_ENV_PIN = String(process.env.HOST_PIN || '').trim();
+const HOST_PIN = RAW_ENV_PIN || '1234';
+const IS_HOST_PIN_FROM_ENV = Boolean(RAW_ENV_PIN);
 
+const DOUBT_WINDOW_MS = 6000;
+const REVEAL_DURATION_MS = 3000;
+const BOT_DELAY_MS = 1200;
+const OFFLINE_AFTER_MS = 15000;
+const REMOVE_INACTIVE_AFTER_MS = 120000;
+const MAX_BODY_BYTES = 64 * 1024;
+const POKER_EVENT_TTL_MS = 12000;
+const KICKED_TOKEN_TTL_MS = 60 * 60 * 1000;
+
+const BOOT_ID = crypto.randomBytes(6).toString('hex');
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 const SUITS = ['♠', '♥', '♦', '♣'];
 
-const MIME_TYPES = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'application/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.png': 'image/png',
-  '.jpg': 'image/jpeg',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon'
-};
-
-const server = http.createServer((req, res) => {
-  const cleanUrl = (req.url || '/').split('?')[0];
-  if (cleanUrl === '/info') {
-    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-    res.end(JSON.stringify({ url: `http://${req.headers.host || 'localhost'}` }));
-    return;
-  }
-
-  const targetFile = cleanUrl === '/' ? 'index.html' : cleanUrl.replace(/^\/+/, '');
-  const candidates = [
-    path.join(__dirname, 'public', targetFile),
-    path.join(__dirname, targetFile)
-  ];
-
-  const existingPath = candidates.find(
-    (p) => fs.existsSync(p) && fs.statSync(p).isFile()
-  );
-
-  if (!existingPath) {
-    res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
-    res.end('File non trovato');
-    return;
-  }
-
-  fs.readFile(existingPath, (err, content) => {
-    if (err) {
-      res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
-      res.end('Errore lettura file');
-      return;
-    }
-    const ext = path.extname(existingPath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-    res.end(content);
-  });
-});
-
-const wss = new WebSocketServer({ noServer: true });
-
-server.on('upgrade', (req, socket, head) => {
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    wss.emit('connection', ws, req);
-  });
-});
+const ROOT_HTML = path.join(__dirname, 'index.html');
+const PUBLIC_HTML = path.join(__dirname, 'public', 'index.html');
+const HAS_ROOT_HTML = fs.existsSync(ROOT_HTML) && fs.statSync(ROOT_HTML).isFile();
+const HAS_PUBLIC_HTML = fs.existsSync(PUBLIC_HTML) && fs.statSync(PUBLIC_HTML).isFile();
+const HTML_PATH = HAS_ROOT_HTML ? ROOT_HTML : (HAS_PUBLIC_HTML ? PUBLIC_HTML : null);
 
 const state = {
+  version: 1,
   phase: 'lobby', // 'lobby' | 'playing' | 'doubt_window' | 'reveal' | 'ended'
-  hostName: null,
-  players: [], // { id, name, hand, connected, isBot, disconnectTimer, ws }
+  hostPlayerId: null,
+  adminHostToken: null,
+  players: [], // { id, name, token, hand, connected, lastSeen, isBot }
   turnIndex: 0,
   pile: [],
   currentRank: 'A',
-  lastPlay: null,
+  lastPlay: null, // { playerId, playerName, cards, declaredRank } (cards MAI inviate ai client)
   playAnim: null,
   doubtBanner: null,
   doubtResult: null,
   doubtDeadline: null,
+  revealLoserId: null,
+  pokerEvents: [],
   winner: null,
   log: '',
   settings: { deckMode: 'auto', rankMode: 'doubt', discardPoker: true }
 };
 
 const bannedNames = new Set();
+const kickedTokens = new Map(); // token -> timestamp
+
 let doubtTimer = null;
 let revealTimer = null;
 let botTimer = null;
 
-function normalizeName(name) {
-  return String(name || '').trim();
+function bumpVersion() {
+  state.version += 1;
 }
 
-function buildDeck(decksCount = 1) {
+function normalizeName(name) {
+  return String(name || '').trim().replace(/\s+/g, ' ').slice(0, 18);
+}
+
+function verifyHostPin(pin) {
+  const a = Buffer.from(String(pin || '').trim(), 'utf8');
+  const b = Buffer.from(HOST_PIN, 'utf8');
+  if (a.length !== b.length || b.length === 0) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function buildDeck(decksCount) {
+  const count = decksCount === 2 ? 2 : 1;
   const deck = [];
-  for (let d = 0; d < decksCount; d++) {
-    for (const rank of RANKS) {
-      for (const suit of SUITS) {
-        deck.push({ id: `${d}-${rank}-${suit}-${Math.random().toString(36).slice(2, 6)}`, rank, suit });
+  for (let d = 0; d < count; d++) {
+    for (let r = 0; r < RANKS.length; r++) {
+      for (let s = 0; s < SUITS.length; s++) {
+        deck.push({
+          id: `${d}-${RANKS[r]}-${SUITS[s]}-${crypto.randomBytes(3).toString('hex')}`,
+          rank: RANKS[r],
+          suit: SUITS[s]
+        });
       }
     }
   }
   for (let i = deck.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
-    [deck[i], deck[j]] = [deck[j], deck[i]];
+    const tmp = deck[i];
+    deck[i] = deck[j];
+    deck[j] = tmp;
   }
   return deck;
 }
 
-function discardPokersIfEnabled(player) {
-  if (!state.settings.discardPoker || !Array.isArray(player.hand)) return [];
-  const byRank = {};
-  for (const c of player.hand) {
-    byRank[c.rank] = (byRank[c.rank] || 0) + 1;
+function pruneTransientEvents() {
+  const now = Date.now();
+  state.pokerEvents = state.pokerEvents.filter((ev) => now - ev.ts < POKER_EVENT_TTL_MS);
+  for (const [tok, ts] of kickedTokens.entries()) {
+    if (now - ts > KICKED_TOKEN_TTL_MS) kickedTokens.delete(tok);
   }
-  const pokerRanks = Object.keys(byRank).filter((r) => byRank[r] >= 4);
-  if (!pokerRanks.length) return [];
+}
+
+function discardPokersIfEnabled(player) {
+  if (!state.settings.discardPoker || !Array.isArray(player.hand) || !player.hand.length) return [];
+  const byRank = Object.create(null);
+  for (let i = 0; i < player.hand.length; i++) {
+    const c = player.hand[i];
+    if (!byRank[c.rank]) byRank[c.rank] = [];
+    byRank[c.rank].push(c);
+  }
 
   const discardedGroups = [];
   const keep = [];
-  const counts = {};
-
-  for (const c of player.hand) {
-    counts[c.rank] = (counts[c.rank] || 0) + 1;
-    if (pokerRanks.includes(c.rank) && counts[c.rank] <= 4) {
-      let grp = discardedGroups.find((g) => g.rank === c.rank);
-      if (!grp) {
-        grp = { rank: c.rank, count: 0, cards: [] };
-        discardedGroups.push(grp);
-      }
-      grp.count++;
-      grp.cards.push(c);
-    } else {
-      keep.push(c);
+  const ranks = Object.keys(byRank);
+  for (let i = 0; i < ranks.length; i++) {
+    const rank = ranks[i];
+    const cards = byRank[rank];
+    const groupsCount = Math.floor(cards.length / 4);
+    for (let g = 0; g < groupsCount; g++) {
+      const four = cards.slice(g * 4, g * 4 + 4);
+      discardedGroups.push({
+        id: `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+        playerId: player.id,
+        playerName: player.name,
+        rank,
+        count: 4,
+        cards: four,
+        ts: Date.now()
+      });
     }
+    const leftover = cards.slice(groupsCount * 4);
+    for (let k = 0; k < leftover.length; k++) keep.push(leftover[k]);
   }
   player.hand = keep;
   return discardedGroups;
 }
 
-function notifyPokerDiscards(player, groups) {
+function recordPokerEvents(groups) {
   if (!groups || !groups.length) return;
-  groups.forEach((g) => {
-    const payload = JSON.stringify({
-      type: 'poker_discard',
-      playerId: player.id,
-      playerName: player.name,
-      rank: g.rank,
-      count: g.count,
-      cards: g.cards
-    });
-    wss.clients.forEach((client) => {
-      if (client.readyState === 1) client.send(payload);
-    });
-  });
+  for (let i = 0; i < groups.length; i++) {
+    state.pokerEvents.push(groups[i]);
+  }
+  if (state.pokerEvents.length > 20) {
+    state.pokerEvents = state.pokerEvents.slice(-20);
+  }
 }
 
 function nextRank(rank) {
   const idx = RANKS.indexOf(rank);
+  if (idx === -1) return RANKS[0];
   return RANKS[(idx + 1) % RANKS.length];
-}
-
-function ensureHost() {
-  if (!state.players.length) {
-    state.hostName = null;
-    return;
-  }
-  const currentHost = state.players.find((p) => p.name === state.hostName && !p.isBot);
-  if (!currentHost) {
-    const nextHuman = state.players.find((p) => !p.isBot);
-    state.hostName = nextHuman ? nextHuman.name : state.players[0].name;
-  }
-}
-
-function fixTurnIndex() {
-  if (!state.players.length) {
-    state.turnIndex = 0;
-    return;
-  }
-  state.turnIndex = state.turnIndex % state.players.length;
-  let checked = 0;
-  while (checked < state.players.length && !state.players[state.turnIndex].connected) {
-    state.turnIndex = (state.turnIndex + 1) % state.players.length;
-    checked++;
-  }
-}
-
-function isAuthorizedHost(ws, currentPlayer) {
-  return Boolean(
-    (ws && ws.isAdminHost) ||
-    (currentPlayer && state.hostName && currentPlayer.name === state.hostName)
-  );
 }
 
 function clearTimers() {
@@ -199,66 +159,109 @@ function clearTimers() {
   state.doubtDeadline = null;
 }
 
-function broadcastState() {
-  ensureHost();
-  fixTurnIndex();
+function ensureHost() {
+  if (!state.players.length) {
+    state.hostPlayerId = null;
+    return;
+  }
+  if (state.adminHostToken) {
+    if (state.hostPlayerId && !state.players.some((p) => p.id === state.hostPlayerId && !p.isBot)) {
+      state.hostPlayerId = null;
+    }
+    return;
+  }
+  const existing = state.players.find((p) => p.id === state.hostPlayerId && !p.isBot);
+  if (!existing) {
+    const firstConnected = state.players.find((p) => !p.isBot && p.connected);
+    const firstHuman = firstConnected || state.players.find((p) => !p.isBot);
+    state.hostPlayerId = firstHuman ? firstHuman.id : null;
+  }
+}
 
-  const hostPlayer = state.players.find((p) => p.name === state.hostName);
+function findPlayerByToken(token) {
+  if (!token) return null;
+  return state.players.find((p) => !p.isBot && p.token === token) || null;
+}
+
+function isAdminHostRequest(hostToken) {
+  return Boolean(hostToken && state.adminHostToken && hostToken === state.adminHostToken);
+}
+
+function isAuthorizedHost(callerPlayer, hostToken) {
+  if (state.adminHostToken) {
+    return isAdminHostRequest(hostToken);
+  }
+  return Boolean(callerPlayer && state.hostPlayerId && callerPlayer.id === state.hostPlayerId);
+}
+
+function buildStateFor(callerPlayer, hostToken) {
+  ensureHost();
+  pruneTransientEvents();
+
+  if (state.players.length > 0) {
+    if (state.turnIndex < 0 || state.turnIndex >= state.players.length) {
+      state.turnIndex = 0;
+    }
+  } else {
+    state.turnIndex = 0;
+  }
+
+  const isAdmin = isAdminHostRequest(hostToken);
+  const isHost = isAuthorizedHost(callerPlayer, hostToken);
   const turnPlayer = state.players[state.turnIndex] || null;
 
   const publicPlayers = state.players.map((p) => ({
     id: p.id,
     name: p.name,
     cardCount: Array.isArray(p.hand) ? p.hand.length : 0,
-    cardsCount: Array.isArray(p.hand) ? p.hand.length : 0,
-    connected: p.connected,
-    isBot: !!p.isBot,
-    isHost: p.name === state.hostName
+    connected: p.isBot ? true : Boolean(p.connected),
+    isBot: Boolean(p.isBot),
+    isHost: Boolean(state.hostPlayerId && p.id === state.hostPlayerId)
   }));
 
-  wss.clients.forEach((client) => {
-    if (client.readyState !== 1) return;
-    const me = state.players.find((p) => p.ws === client) || null;
-    client.send(JSON.stringify({
-      type: 'state',
-      phase: state.phase,
-      hostId: hostPlayer ? hostPlayer.id : null,
-      hostName: state.hostName,
-      turnPlayerId: turnPlayer ? turnPlayer.id : null,
-      turnPlayerName: turnPlayer ? turnPlayer.name : null,
-      turnIsBot: turnPlayer ? !!turnPlayer.isBot : false,
-      turnIndex: state.turnIndex,
-      currentRank: state.currentRank,
-      pileCount: state.pile.length,
-      lastPlay: state.lastPlay,
-      playAnim: state.playAnim,
-      doubtBanner: state.doubtBanner,
-      doubtResult: state.doubtResult,
-      doubtDeadline: state.doubtDeadline,
-      doubtWindowMs: DOUBT_WINDOW_MS,
-      winner: state.winner,
-      log: state.log,
-      settings: state.settings,
-      players: publicPlayers,
-      youId: me ? me.id : null,
-      yourHand: me ? (me.hand || []) : []
-    }));
-  });
+  const safeLastPlay = state.lastPlay
+    ? {
+        playerId: state.lastPlay.playerId,
+        playerName: state.lastPlay.playerName,
+        count: state.lastPlay.cards.length,
+        declaredRank: state.lastPlay.declaredRank
+      }
+    : null;
+
+  return {
+    bootId: BOOT_ID,
+    version: state.version,
+    serverTime: Date.now(),
+    phase: state.phase,
+    hostId: state.hostPlayerId,
+    isHost,
+    isAdminHost: isAdmin,
+    hostClaimedByPin: Boolean(state.adminHostToken),
+    turnPlayerId: turnPlayer ? turnPlayer.id : null,
+    turnPlayerName: turnPlayer ? turnPlayer.name : null,
+    turnIsBot: turnPlayer ? Boolean(turnPlayer.isBot) : false,
+    turnIndex: state.turnIndex,
+    currentRank: state.currentRank,
+    pileCount: state.pile.length,
+    lastPlay: safeLastPlay,
+    playAnim: state.playAnim,
+    doubtBanner: state.doubtBanner,
+    doubtResult: state.doubtResult,
+    doubtDeadline: state.doubtDeadline,
+    doubtWindowMs: DOUBT_WINDOW_MS,
+    pokerEvents: state.pokerEvents,
+    winner: state.winner,
+    log: state.log,
+    settings: state.settings,
+    players: publicPlayers,
+    bannedNames: isAdmin ? Array.from(bannedNames) : [],
+    youId: callerPlayer ? callerPlayer.id : null,
+    youName: callerPlayer ? callerPlayer.name : null,
+    yourHand: callerPlayer ? callerPlayer.hand : []
+  };
 }
 
-function broadcastAdminState() {
-  const payload = JSON.stringify({
-    type: 'admin_state',
-    hostName: state.hostName,
-    bannedNames: Array.from(bannedNames)
-  });
-
-  wss.clients.forEach((client) => {
-    if (client.readyState === 1) client.send(payload);
-  });
-}
-
-function resetToLobby() {
+function resetToLobby(message) {
   clearTimers();
   state.phase = 'lobby';
   state.turnIndex = 0;
@@ -268,55 +271,100 @@ function resetToLobby() {
   state.playAnim = null;
   state.doubtBanner = null;
   state.doubtResult = null;
+  state.revealLoserId = null;
+  state.pokerEvents = [];
   state.winner = null;
-  state.log = '';
-  state.players.forEach((p) => { p.hand = []; });
+  state.log = message || '';
+  for (let i = 0; i < state.players.length; i++) {
+    state.players[i].hand = [];
+  }
   state.players = state.players.filter((p) => p.connected || p.isBot);
   ensureHost();
-  broadcastState();
-  broadcastAdminState();
+  bumpVersion();
 }
 
 function checkWinner() {
-  const empty = state.players.find((p) => p.hand.length === 0);
+  const empty = state.players.find((p) => Array.isArray(p.hand) && p.hand.length === 0);
   if (empty) {
     clearTimers();
     state.phase = 'ended';
     state.winner = empty.name;
+    state.lastPlay = null;
+    state.doubtDeadline = null;
+    state.revealLoserId = null;
     state.log = `${empty.name} ha vinto!`;
-    broadcastState();
+    bumpVersion();
     return true;
   }
   return false;
 }
 
 function advanceTurn() {
+  if (!state.players.length) {
+    resetToLobby();
+    return;
+  }
   if (checkWinner()) return;
-  const prevIndex = state.turnIndex;
-  state.turnIndex = (state.turnIndex + 1) % state.players.length;
-  if (state.settings.rankMode === 'round' && state.turnIndex <= prevIndex) {
+
+  let prev = state.turnIndex % state.players.length;
+  let next = (prev + 1) % state.players.length;
+  let wrapped = next <= prev;
+  let checked = 0;
+  while (
+    checked < state.players.length &&
+    !state.players[next].isBot &&
+    !state.players[next].connected
+  ) {
+    prev = next;
+    next = (next + 1) % state.players.length;
+    if (next <= prev) wrapped = true;
+    checked++;
+  }
+
+  state.turnIndex = next;
+  if (state.settings.rankMode === 'round' && wrapped) {
     state.currentRank = nextRank(state.currentRank);
   }
   state.phase = 'playing';
-  broadcastState();
+  bumpVersion();
   scheduleBotIfNeeded();
 }
 
 function playCardsForPlayer(player, cardIds) {
-  if (state.phase !== 'playing') return;
+  if (state.phase !== 'playing') {
+    return { ok: false, message: 'Non è il momento di giocare carte.' };
+  }
+  if (!state.players.length) {
+    return { ok: false, message: 'Tavolo vuoto.' };
+  }
   const current = state.players[state.turnIndex];
-  if (!current || current.id !== player.id) return;
+  if (!current || current.id !== player.id) {
+    return { ok: false, message: 'Non è il tuo turno.' };
+  }
+  if (!Array.isArray(cardIds) || !cardIds.length) {
+    return { ok: false, message: 'Seleziona da 1 a 4 carte.' };
+  }
+
+  const uniqueIds = Array.from(new Set(cardIds.map(String)));
+  if (uniqueIds.length < 1 || uniqueIds.length > 4) {
+    return { ok: false, message: 'Puoi giocare da 1 a 4 carte.' };
+  }
 
   const chosen = [];
   const remaining = [];
-  for (const c of player.hand) {
-    if (cardIds.includes(c.id) && chosen.length < 4) chosen.push(c);
+  for (let i = 0; i < player.hand.length; i++) {
+    const c = player.hand[i];
+    if (uniqueIds.indexOf(c.id) !== -1) chosen.push(c);
     else remaining.push(c);
   }
-  if (!chosen.length) return;
+
+  if (chosen.length !== uniqueIds.length) {
+    return { ok: false, message: 'Alcune carte selezionate non sono più in mano. Riprova.' };
+  }
 
   player.hand = remaining;
-  state.pile.push(...chosen);
+  for (let i = 0; i < chosen.length; i++) state.pile.push(chosen[i]);
+
   state.lastPlay = {
     playerId: player.id,
     playerName: player.name,
@@ -324,67 +372,85 @@ function playCardsForPlayer(player, cardIds) {
     declaredRank: state.currentRank
   };
   state.playAnim = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
     playerId: player.id,
     playerName: player.name,
     count: chosen.length,
     declaredRank: state.currentRank
   };
   state.doubtBanner = null;
-  state.log = `${player.name} ha giocato ${chosen.length} carte dichiarando ${state.currentRank}.`;
+  state.doubtResult = null;
 
+  let extra = '';
   const groups = discardPokersIfEnabled(player);
-  notifyPokerDiscards(player, groups);
+  if (groups.length) {
+    const total = groups.reduce((sum, g) => sum + g.count, 0);
+    extra = ` (e scarta Poker −${total}!)`;
+    recordPokerEvents(groups);
+  }
 
-  if (checkWinner()) return;
+  state.log = `${player.name} ha giocato ${chosen.length} ${chosen.length === 1 ? 'carta' : 'carte'} dichiarando ${state.currentRank}${extra}.`;
 
+  // NON controllare il vincitore qui: prima si apre sempre la finestra DUBITO! da 6s
   clearTimers();
   state.phase = 'doubt_window';
   state.doubtDeadline = Date.now() + DOUBT_WINDOW_MS;
-  broadcastState();
+  bumpVersion();
 
   doubtTimer = setTimeout(() => {
+    doubtTimer = null;
+    if (state.phase !== 'doubt_window') return;
     state.lastPlay = null;
     state.doubtDeadline = null;
+    if (checkWinner()) return;
     advanceTurn();
   }, DOUBT_WINDOW_MS);
+
+  return { ok: true };
 }
 
 function resolveDoubt(doubter) {
-  if (state.phase !== 'doubt_window' || !state.lastPlay || !state.pile.length) return;
-  if (state.lastPlay.playerId === doubter.id) return;
-  clearTimers();
+  if (state.phase !== 'doubt_window' || !state.lastPlay || !state.pile.length) {
+    return { ok: false, message: 'Finestra DUBITO! non attiva.' };
+  }
+  if (state.lastPlay.playerId === doubter.id) {
+    return { ok: false, message: 'Non puoi dubitare della tua stessa giocata.' };
+  }
 
+  clearTimers();
   const lastPlay = state.lastPlay;
   state.lastPlay = null;
 
-  const actor = state.players.find((p) => p.id === lastPlay.playerId);
+  const actor = state.players.find((p) => p.id === lastPlay.playerId) || null;
   const isTruth = lastPlay.cards.every((c) => c.rank === lastPlay.declaredRank);
   const loser = isTruth ? doubter : actor;
   const takenCount = state.pile.length;
 
   state.doubtBanner = {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    id: `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
     doubterId: doubter.id,
     doubterName: doubter.name,
-    actorName: actor ? actor.name : 'Giocatore'
+    actorName: lastPlay.playerName
   };
 
   let discardedText = '';
   if (loser) {
-    loser.hand.push(...state.pile);
+    for (let i = 0; i < state.pile.length; i++) loser.hand.push(state.pile[i]);
     const groups = discardPokersIfEnabled(loser);
     if (groups.length) {
       const total = groups.reduce((sum, g) => sum + g.count, 0);
       discardedText = ` (ma scarta Poker −${total}!)`;
-      notifyPokerDiscards(loser, groups);
+      recordPokerEvents(groups);
     }
   }
+
   state.pile = [];
   state.doubtResult = {
     isTruth,
     cards: lastPlay.cards,
+    declaredRank: lastPlay.declaredRank,
     doubterName: doubter.name,
+    actorName: lastPlay.playerName,
     loserName: loser ? loser.name : 'Nessuno',
     takenCount,
     discardedText
@@ -395,35 +461,70 @@ function resolveDoubt(doubter) {
   }
 
   state.phase = 'reveal';
+  state.revealLoserId = loser ? loser.id : null;
   state.log = isTruth
     ? `${doubter.name} ha dubitato invano!`
-    : `${doubter.name} ha scoperto il bluff di ${actor ? actor.name : 'giocatore'}!`;
-  broadcastState();
+    : `${doubter.name} ha scoperto il bluff di ${lastPlay.playerName}!`;
+  bumpVersion();
 
   revealTimer = setTimeout(() => {
+    revealTimer = null;
+    if (state.phase !== 'reveal') return;
     state.doubtResult = null;
     state.doubtBanner = null;
+    const loserId = state.revealLoserId;
+    state.revealLoserId = null;
+
     if (checkWinner()) return;
-    const loserIdx = loser ? state.players.findIndex((p) => p.id === loser.id) : 0;
-    state.turnIndex = (Math.max(0, loserIdx) + 1) % Math.max(1, state.players.length);
+    if (!state.players.length) {
+      resetToLobby();
+      return;
+    }
+
+    if (loserId) {
+      const loserIdx = state.players.findIndex((p) => p.id === loserId);
+      if (loserIdx !== -1) {
+        state.turnIndex = (loserIdx + 1) % state.players.length;
+      } else {
+        state.turnIndex = state.turnIndex % state.players.length;
+      }
+    } else {
+      state.turnIndex = state.turnIndex % state.players.length;
+    }
+
     state.phase = 'playing';
-    broadcastState();
+    bumpVersion();
     scheduleBotIfNeeded();
-  }, 3000);
+  }, REVEAL_DURATION_MS);
+
+  return { ok: true };
 }
 
 function scheduleBotIfNeeded() {
   if (botTimer) { clearTimeout(botTimer); botTimer = null; }
   if (state.phase !== 'playing' || !state.players.length) return;
   const current = state.players[state.turnIndex];
-  if (!current || !current.isBot || !current.hand.length) return;
+  if (!current || !current.isBot) return;
+  if (!current.hand.length) {
+    if (!checkWinner()) advanceTurn();
+    return;
+  }
 
   botTimer = setTimeout(() => {
-    if (state.phase !== 'playing') return;
-    const matching = current.hand.filter((c) => c.rank === state.currentRank);
-    const toPlay = matching.length ? matching.slice(0, Math.min(2, matching.length)) : [current.hand[0]];
-    playCardsForPlayer(current, toPlay.map((c) => c.id));
-  }, 1200);
+    botTimer = null;
+    if (state.phase !== 'playing' || !state.players.length) return;
+    const active = state.players[state.turnIndex];
+    if (!active || active.id !== current.id || !active.isBot) return;
+    if (!active.hand.length) {
+      if (!checkWinner()) advanceTurn();
+      return;
+    }
+    const matching = active.hand.filter((c) => c.rank === state.currentRank);
+    const toPlay = matching.length
+      ? matching.slice(0, Math.min(2, matching.length))
+      : [active.hand[0]];
+    playCardsForPlayer(active, toPlay.map((c) => c.id));
+  }, BOT_DELAY_MS);
 }
 
 function dealGame() {
@@ -435,228 +536,157 @@ function dealGame() {
     (n >= 6 ? 2 : 1);
 
   const deck = buildDeck(decksCount);
-  state.players.forEach((p) => { p.hand = []; });
+  for (let i = 0; i < state.players.length; i++) state.players[i].hand = [];
   state.pile = [];
   state.currentRank = 'A';
   state.lastPlay = null;
   state.playAnim = null;
   state.doubtBanner = null;
   state.doubtResult = null;
+  state.revealLoserId = null;
+  state.pokerEvents = [];
   state.winner = null;
-  state.turnIndex = 0;
-  state.phase = 'playing';
-  state.log = 'Partita iniziata! Tocca al primo giocatore.';
 
   let idx = 0;
   while (deck.length > 0) {
     state.players[idx % n].hand.push(deck.pop());
     idx++;
   }
-  state.players.forEach((p) => {
-    const groups = discardPokersIfEnabled(p);
-    notifyPokerDiscards(p, groups);
-  });
-  broadcastState();
+
+  for (let i = 0; i < state.players.length; i++) {
+    const groups = discardPokersIfEnabled(state.players[i]);
+    recordPokerEvents(groups);
+  }
+
+  const firstActive = state.players.findIndex((p) => p.isBot || p.connected);
+  state.turnIndex = firstActive !== -1 ? firstActive : 0;
+  state.phase = 'playing';
+  state.log = `Partita iniziata! Tocca a ${state.players[state.turnIndex].name}.`;
+  bumpVersion();
+
+  if (checkWinner()) return;
   scheduleBotIfNeeded();
 }
 
-wss.on('connection', (ws) => {
-  ws.isAdminHost = false;
-  let currentPlayer = null;
-  console.log('[WS] Nuova connessione');
+function removePlayer(target, options) {
+  const opts = options || {};
+  const idx = state.players.findIndex((p) => p.id === target.id);
+  if (idx === -1) return;
 
-  ws.on('message', (raw) => {
-    let msg;
-    try {
-      msg = JSON.parse(raw.toString());
-    } catch {
-      return;
+  if (!target.isBot) {
+    if (opts.banIfHuman) {
+      const cleanName = normalizeName(target.name).toLowerCase();
+      if (cleanName) bannedNames.add(cleanName);
     }
-
-    if (msg.type === 'claim_host') {
-      const ok = String(msg.pin || '').trim() === HOST_PIN;
-      if (ok) {
-        wss.clients.forEach((client) => {
-          client.isAdminHost = (client === ws);
-          if (client.readyState === 1) {
-            client.send(JSON.stringify({ type: 'host_status', isHost: client === ws }));
-          }
-        });
-        if (currentPlayer) state.hostName = currentPlayer.name;
-      } else {
-        ws.isAdminHost = false;
-        ws.send(JSON.stringify({ type: 'host_status', isHost: false }));
-      }
-      broadcastState();
-      broadcastAdminState();
-      return;
+    if (opts.reason === 'kick' && target.token) {
+      kickedTokens.set(target.token, Date.now());
     }
+  }
 
-    if (msg.type === 'join') {
-      const name = normalizeName(msg.name);
-      console.log('[WS] join ricevuto:', name);
-      if (!name) return;
+  if (state.hostPlayerId === target.id) {
+    state.hostPlayerId = null;
+  }
 
-      const lower = name.toLowerCase();
-      if (bannedNames.has(lower) && !ws.isAdminHost) {
-        ws.send(JSON.stringify({
-          type: 'blocked_rejoin',
-          message: "Sei stato rimosso dall'host. Chiedi la riammissione."
-        }));
+  state.players.splice(idx, 1);
+
+  if (state.phase === 'lobby' || state.phase === 'ended') {
+    state.turnIndex = 0;
+    ensureHost();
+    bumpVersion();
+    return;
+  }
+
+  if (state.players.length < 2) {
+    resetToLobby("Giocatori insufficienti: ritorno in sala d'attesa.");
+    return;
+  }
+
+  if (idx < state.turnIndex) {
+    state.turnIndex = Math.max(0, state.turnIndex - 1);
+  }
+  if (state.turnIndex >= state.players.length) {
+    state.turnIndex = 0;
+  }
+
+  if (state.phase === 'doubt_window' && state.lastPlay && state.lastPlay.playerId === target.id) {
+    clearTimers();
+    state.lastPlay = null;
+    state.doubtDeadline = null;
+    state.phase = 'playing';
+    state.log = `${target.name} è uscito durante DUBITO!: si prosegue con ${state.players[state.turnIndex].name}.`;
+    ensureHost();
+    bumpVersion();
+    scheduleBotIfNeeded();
+    return;
+  }
+
+  if (state.phase === 'playing') {
+    if (checkWinner()) return;
+    state.log = `${target.name} ha lasciato il tavolo.`;
+    ensureHost();
+    bumpVersion();
+    scheduleBotIfNeeded();
+    return;
+  }
+
+  ensureHost();
+  bumpVersion();
+}
+
+function cleanupInactivePlayers() {
+  const now = Date.now();
+  let changed = false;
+  const toRemove = [];
+
+  for (let i = 0; i < state.players.length; i++) {
+    const p = state.players[i];
+    if (p.isBot) continue;
+    const idleMs = now - p.lastSeen;
+    if (idleMs > REMOVE_INACTIVE_AFTER_MS) {
+      toRemove.push(p);
+    } else if (idleMs > OFFLINE_AFTER_MS && p.connected) {
+      p.connected = false;
+      changed = true;
+    }
+  }
+
+  for (let i = 0; i < toRemove.length; i++) {
+    removePlayer(toRemove[i], { banIfHuman: false, reason: 'timeout' });
+  }
+
+  if (changed && toRemove.length === 0) {
+    ensureHost();
+    bumpVersion();
+  }
+  pruneTransientEvents();
+}
+
+function sendJson(res, statusCode, payload) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+    'Pragma': 'no-cache',
+    'Expires': '0'
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on('data', (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        aborted = true;
+        reject(new Error('PAYLOAD_TOO_LARGE'));
+        req.destroy();
         return;
       }
+      chunks.push(chunk);
+    });
 
-      const existing = state.players.find((p) => p.name.toLowerCase() === lower);
-      if (existing) {
-        if (existing.disconnectTimer) {
-          clearTimeout(existing.disconnectTimer);
-          existing.disconnectTimer = null;
-        }
-        existing.connected = true;
-        existing.ws = ws;
-        currentPlayer = existing;
-      } else {
-        currentPlayer = {
-          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-          name,
-          hand: [],
-          connected: true,
-          isBot: false,
-          disconnectTimer: null,
-          ws
-        };
-        state.players.push(currentPlayer);
-        if (!state.hostName) state.hostName = name;
-      }
-
-      ws.send(JSON.stringify({
-        type: 'joined',
-        playerId: currentPlayer.id,
-        name: currentPlayer.name,
-        isHost: isAuthorizedHost(ws, currentPlayer)
-      }));
-      broadcastState();
-      broadcastAdminState();
-      return;
-    }
-
-    if (!currentPlayer && !ws.isAdminHost) return;
-
-    if (msg.type === 'setSettings' && isAuthorizedHost(ws, currentPlayer)) {
-      state.settings = {
-        deckMode: msg.deckMode || state.settings.deckMode,
-        rankMode: msg.rankMode || state.settings.rankMode,
-        discardPoker: typeof msg.discardPoker === 'boolean' ? msg.discardPoker : state.settings.discardPoker
-      };
-      broadcastState();
-      return;
-    }
-
-    if ((msg.type === 'addBot' || msg.type === 'add_bot') && isAuthorizedHost(ws, currentPlayer)) {
-      if (state.players.length >= 10) return;
-      const botCount = state.players.filter((p) => p.isBot).length + 1;
-      state.players.push({
-        id: `bot-${Date.now()}-${botCount}`,
-        name: `Bot ${botCount}`,
-        hand: [],
-        connected: true,
-        isBot: true,
-        disconnectTimer: null,
-        ws: null
-      });
-      broadcastState();
-      return;
-    }
-
-    if (msg.type === 'removeBot' && isAuthorizedHost(ws, currentPlayer)) {
-      const idx = [...state.players].map((p, i) => ({ p, i })).reverse().find((x) => x.p.isBot);
-      if (idx) {
-        state.players.splice(idx.i, 1);
-        broadcastState();
-      }
-      return;
-    }
-
-    if (msg.type === 'start' && isAuthorizedHost(ws, currentPlayer)) {
-      if (state.players.length >= 3) dealGame();
-      return;
-    }
-
-    if (msg.type === 'restart' && isAuthorizedHost(ws, currentPlayer)) {
-      if (state.players.length >= 3) dealGame();
-      else resetToLobby();
-      return;
-    }
-
-    if (msg.type === 'play' && currentPlayer && Array.isArray(msg.cardIds)) {
-      playCardsForPlayer(currentPlayer, msg.cardIds);
-      return;
-    }
-
-    if (msg.type === 'doubt' && currentPlayer) {
-      resolveDoubt(currentPlayer);
-      return;
-    }
-
-    if (msg.type === 'kick' && isAuthorizedHost(ws, currentPlayer)) {
-      const idx = state.players.findIndex(
-        (p) => p.id === msg.targetId || p.name === msg.targetName
-      );
-      if (idx !== -1) {
-        const target = state.players[idx];
-        const cleanTargetName = normalizeName(target.name).toLowerCase();
-        if (cleanTargetName) bannedNames.add(cleanTargetName);
-        if (target.disconnectTimer) clearTimeout(target.disconnectTimer);
-        if (target.ws && target.ws.readyState === 1) {
-          target.ws.send(JSON.stringify({ type: 'kicked' }));
-        }
-        state.players.splice(idx, 1);
-        if (idx < state.turnIndex) state.turnIndex = Math.max(0, state.turnIndex - 1);
-        broadcastState();
-        broadcastAdminState();
-      }
-      return;
-    }
-
-    if (msg.type === 'allow_rejoin' && isAuthorizedHost(ws, currentPlayer)) {
-      const targetName = normalizeName(msg.name).toLowerCase();
-      bannedNames.delete(targetName);
-      broadcastState();
-      broadcastAdminState();
-      return;
-    }
-
-    if (msg.type === 'reset_lobby' && isAuthorizedHost(ws, currentPlayer)) {
-      resetToLobby();
-      return;
-    }
-
-    if (msg.type === 'force_next_turn' && isAuthorizedHost(ws, currentPlayer)) {
-      state.turnIndex = (state.turnIndex + 1) % Math.max(1, state.players.length);
-      broadcastState();
-      scheduleBotIfNeeded();
-    }
-  });
-
-  ws.on('close', () => {
-    if (!currentPlayer) return;
-    currentPlayer.connected = false;
-    currentPlayer.ws = null;
-
-    currentPlayer.disconnectTimer = setTimeout(() => {
-      const idx = state.players.findIndex((p) => p.id === currentPlayer.id);
-      if (idx !== -1 && !state.players[idx].connected) {
-        state.players.splice(idx, 1);
-        if (idx < state.turnIndex) state.turnIndex = Math.max(0, state.turnIndex - 1);
-        broadcastState();
-        broadcastAdminState();
-      }
-    }, 120000);
-
-    broadcastState();
-  });
-});
-
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`Server Dubito in ascolto sulla porta ${PORT}`);
-});
+    req.on('end', () 
