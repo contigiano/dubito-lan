@@ -5,7 +5,7 @@ const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 3000;
 const HOST_PIN = String(process.env.HOST_PIN || '1234').trim();
-const DOUBT_WINDOW_MS = 8000;
+const DOUBT_WINDOW_MS = 6000;
 
 const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -67,7 +67,10 @@ const state = {
   pile: [],
   currentRank: 'A',
   lastPlay: null,
+  playAnim: null,
+  doubtBanner: null,
   doubtResult: null,
+  doubtDeadline: null,
   winner: null,
   log: '',
   settings: { deckMode: 'auto', rankMode: 'doubt', discardPoker: true }
@@ -99,26 +102,51 @@ function buildDeck(decksCount = 1) {
 }
 
 function discardPokersIfEnabled(player) {
-  if (!state.settings.discardPoker || !Array.isArray(player.hand)) return 0;
-  let removed = 0;
+  if (!state.settings.discardPoker || !Array.isArray(player.hand)) return [];
   const byRank = {};
   for (const c of player.hand) {
     byRank[c.rank] = (byRank[c.rank] || 0) + 1;
   }
   const pokerRanks = Object.keys(byRank).filter((r) => byRank[r] >= 4);
-  if (!pokerRanks.length) return 0;
+  if (!pokerRanks.length) return [];
+
+  const discardedGroups = [];
   const keep = [];
   const counts = {};
+
   for (const c of player.hand) {
     counts[c.rank] = (counts[c.rank] || 0) + 1;
     if (pokerRanks.includes(c.rank) && counts[c.rank] <= 4) {
-      removed++;
+      let grp = discardedGroups.find((g) => g.rank === c.rank);
+      if (!grp) {
+        grp = { rank: c.rank, count: 0, cards: [] };
+        discardedGroups.push(grp);
+      }
+      grp.count++;
+      grp.cards.push(c);
     } else {
       keep.push(c);
     }
   }
   player.hand = keep;
-  return removed;
+  return discardedGroups;
+}
+
+function notifyPokerDiscards(player, groups) {
+  if (!groups || !groups.length) return;
+  groups.forEach((g) => {
+    const payload = JSON.stringify({
+      type: 'poker_discard',
+      playerId: player.id,
+      playerName: player.name,
+      rank: g.rank,
+      count: g.count,
+      cards: g.cards
+    });
+    wss.clients.forEach((client) => {
+      if (client.readyState === 1) client.send(payload);
+    });
+  });
 }
 
 function nextRank(rank) {
@@ -162,6 +190,7 @@ function clearTimers() {
   if (doubtTimer) { clearTimeout(doubtTimer); doubtTimer = null; }
   if (revealTimer) { clearTimeout(revealTimer); revealTimer = null; }
   if (botTimer) { clearTimeout(botTimer); botTimer = null; }
+  state.doubtDeadline = null;
 }
 
 function broadcastState() {
@@ -190,11 +219,17 @@ function broadcastState() {
       hostId: hostPlayer ? hostPlayer.id : null,
       hostName: state.hostName,
       turnPlayerId: turnPlayer ? turnPlayer.id : null,
+      turnPlayerName: turnPlayer ? turnPlayer.name : null,
+      turnIsBot: turnPlayer ? !!turnPlayer.isBot : false,
       turnIndex: state.turnIndex,
       currentRank: state.currentRank,
       pileCount: state.pile.length,
       lastPlay: state.lastPlay,
+      playAnim: state.playAnim,
+      doubtBanner: state.doubtBanner,
       doubtResult: state.doubtResult,
+      doubtDeadline: state.doubtDeadline,
+      doubtWindowMs: DOUBT_WINDOW_MS,
       winner: state.winner,
       log: state.log,
       settings: state.settings,
@@ -224,6 +259,8 @@ function resetToLobby() {
   state.pile = [];
   state.currentRank = 'A';
   state.lastPlay = null;
+  state.playAnim = null;
+  state.doubtBanner = null;
   state.doubtResult = null;
   state.winner = null;
   state.log = '';
@@ -280,41 +317,71 @@ function playCardsForPlayer(player, cardIds) {
     cards: chosen,
     declaredRank: state.currentRank
   };
+  state.playAnim = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    playerId: player.id,
+    playerName: player.name,
+    count: chosen.length,
+    declaredRank: state.currentRank
+  };
+  state.doubtBanner = null;
   state.log = `${player.name} ha giocato ${chosen.length} carte dichiarando ${state.currentRank}.`;
-  discardPokersIfEnabled(player);
+
+  const groups = discardPokersIfEnabled(player);
+  notifyPokerDiscards(player, groups);
 
   if (checkWinner()) return;
 
+  clearTimers();
   state.phase = 'doubt_window';
+  state.doubtDeadline = Date.now() + DOUBT_WINDOW_MS;
   broadcastState();
 
-  clearTimers();
   doubtTimer = setTimeout(() => {
+    state.lastPlay = null;
+    state.doubtDeadline = null;
     advanceTurn();
   }, DOUBT_WINDOW_MS);
 }
 
 function resolveDoubt(doubter) {
-  if (state.phase !== 'doubt_window' || !state.lastPlay) return;
+  if (state.phase !== 'doubt_window' || !state.lastPlay || !state.pile.length) return;
   if (state.lastPlay.playerId === doubter.id) return;
   clearTimers();
 
-  const actor = state.players.find((p) => p.id === state.lastPlay.playerId);
-  const isTruth = state.lastPlay.cards.every((c) => c.rank === state.lastPlay.declaredRank);
+  const lastPlay = state.lastPlay;
+  state.lastPlay = null;
+
+  const actor = state.players.find((p) => p.id === lastPlay.playerId);
+  const isTruth = lastPlay.cards.every((c) => c.rank === lastPlay.declaredRank);
   const loser = isTruth ? doubter : actor;
   const takenCount = state.pile.length;
 
+  state.doubtBanner = {
+    id: `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    doubterId: doubter.id,
+    doubterName: doubter.name,
+    actorName: actor ? actor.name : 'Giocatore'
+  };
+
+  let discardedText = '';
   if (loser) {
     loser.hand.push(...state.pile);
-    discardPokersIfEnabled(loser);
+    const groups = discardPokersIfEnabled(loser);
+    if (groups.length) {
+      const total = groups.reduce((sum, g) => sum + g.count, 0);
+      discardedText = ` (ma scarta Poker −${total}!)`;
+      notifyPokerDiscards(loser, groups);
+    }
   }
   state.pile = [];
   state.doubtResult = {
     isTruth,
-    cards: state.lastPlay.cards,
+    cards: lastPlay.cards,
+    doubterName: doubter.name,
     loserName: loser ? loser.name : 'Nessuno',
     takenCount,
-    discardedText: ''
+    discardedText
   };
 
   if (state.settings.rankMode === 'doubt') {
@@ -329,8 +396,10 @@ function resolveDoubt(doubter) {
 
   revealTimer = setTimeout(() => {
     state.doubtResult = null;
+    state.doubtBanner = null;
     if (checkWinner()) return;
-    state.turnIndex = loser ? Math.max(0, state.players.findIndex((p) => p.id === loser.id)) : 0;
+    const loserIdx = loser ? state.players.findIndex((p) => p.id === loser.id) : 0;
+    state.turnIndex = (Math.max(0, loserIdx) + 1) % Math.max(1, state.players.length);
     state.phase = 'playing';
     broadcastState();
     scheduleBotIfNeeded();
@@ -364,6 +433,8 @@ function dealGame() {
   state.pile = [];
   state.currentRank = 'A';
   state.lastPlay = null;
+  state.playAnim = null;
+  state.doubtBanner = null;
   state.doubtResult = null;
   state.winner = null;
   state.turnIndex = 0;
@@ -375,7 +446,10 @@ function dealGame() {
     state.players[idx % n].hand.push(deck.pop());
     idx++;
   }
-  state.players.forEach((p) => discardPokersIfEnabled(p));
+  state.players.forEach((p) => {
+    const groups = discardPokersIfEnabled(p);
+    notifyPokerDiscards(p, groups);
+  });
   broadcastState();
   scheduleBotIfNeeded();
 }
