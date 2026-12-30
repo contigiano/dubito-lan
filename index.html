@@ -283,4 +283,772 @@
     let isStopped = false;
     let joiningInFlight = false;
     let pokerToastTimer = null;
-    let doubtCount
+    let doubtCountdownInterval = null;
+    let throwAnimTimer = null;
+    let doubtBannerTimer = null;
+    let noticeTimer = null;
+
+    function readStoredToken() {
+      try {
+        return localStorage.getItem(PLAYER_TOKEN_KEY) || '';
+      } catch (e) {
+        return '';
+      }
+    }
+
+    function writeStoredToken(tok) {
+      playerToken = tok || '';
+      try {
+        if (playerToken) localStorage.setItem(PLAYER_TOKEN_KEY, playerToken);
+        else localStorage.removeItem(PLAYER_TOKEN_KEY);
+      } catch (e) {}
+    }
+
+    function escapeHtml(val) {
+      return String(val == null ? '' : val)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function setNetBadge(text, cls) {
+      const el = document.getElementById('netBadge');
+      if (!el) return;
+      el.textContent = text;
+      el.className = 'net-badge' + (cls ? ' ' + cls : '');
+    }
+
+    function showNotice(msg) {
+      const bar = document.getElementById('noticeBar');
+      if (!bar || !msg) return;
+      bar.textContent = String(msg);
+      bar.classList.add('show');
+      if (noticeTimer) clearTimeout(noticeTimer);
+      noticeTimer = setTimeout(function () {
+        bar.classList.remove('show');
+      }, 4500);
+    }
+
+    window.onerror = function (msg, src, line) {
+      showNotice('Errore JS: ' + msg + (line ? ' (riga ' + line + ')' : ''));
+    };
+
+    window.addEventListener('unhandledrejection', function (e) {
+      const reason = e && e.reason ? (e.reason.message || e.reason) : 'errore imprevisto';
+      showNotice('Errore: ' + reason);
+    });
+
+    function fetchJson(url, options) {
+      const opts = options || {};
+      const headers = opts.headers || {};
+      if (playerToken) headers['x-player-token'] = playerToken;
+      if (hostToken) headers['x-host-token'] = hostToken;
+      opts.headers = headers;
+      opts.cache = 'no-store';
+
+      let controller = null;
+      let timeoutId = null;
+      if (typeof AbortController !== 'undefined') {
+        controller = new AbortController();
+        opts.signal = controller.signal;
+        timeoutId = setTimeout(function () {
+          controller.abort();
+        }, 8000);
+      }
+
+      return fetch(url, opts).then(function (r) {
+        if (timeoutId) clearTimeout(timeoutId);
+        return r.text().then(function (txt) {
+          let data;
+          try {
+            data = txt ? JSON.parse(txt) : {};
+          } catch (e) {
+            throw new Error('Risposta server non valida (HTTP ' + r.status + ')');
+          }
+          if (!r.ok && typeof data.ok === 'undefined') {
+            data.ok = false;
+            data.message = data.message || ('Errore HTTP ' + r.status);
+          }
+          return data;
+        });
+      }).catch(function (err) {
+        if (timeoutId) clearTimeout(timeoutId);
+        throw err;
+      });
+    }
+
+    function handleKicked() {
+      isStopped = true;
+      if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
+      writeStoredToken('');
+      alert("Sei stato rimosso dal tavolo dall'host.");
+      location.reload();
+    }
+
+    function getPollIntervalMs() {
+      if (document.hidden) return 3000;
+      if (lastPhase === 'playing' || lastPhase === 'doubt_window' || lastPhase === 'reveal') return 700;
+      return 1500;
+    }
+
+    function scheduleNextPoll(delayMs) {
+      if (isStopped) return;
+      if (pollTimer) clearTimeout(pollTimer);
+      const wait = typeof delayMs === 'number' ? delayMs : getPollIntervalMs();
+      pollTimer = setTimeout(function () {
+        pollTimer = null;
+        pollState(false);
+      }, wait);
+    }
+
+    function pollState(forceFull) {
+      if (isStopped || isPolling) return;
+      isPolling = true;
+
+      let url = '/api/state';
+      if (!forceFull && lastBootId && lastVersion >= 0) {
+        url += '?bootId=' + encodeURIComponent(lastBootId) + '&since=' + encodeURIComponent(String(lastVersion));
+      }
+
+      fetchJson(url, { method: 'GET' }).then(function (data) {
+        setNetBadge('RETE: OK', 'open');
+        if (data.kicked) {
+          handleKicked();
+          return;
+        }
+        if (typeof data.serverTime === 'number') {
+          serverOffsetMs = data.serverTime - Date.now();
+        }
+        if (data.unchanged) {
+          if (data.isHost !== lastIsHost || data.isAdminHost !== lastIsAdminHost || data.youId !== (lastState ? lastState.youId : null)) {
+            isPolling = false;
+            pollState(true);
+            return;
+          }
+          return;
+        }
+        applyServerState(data);
+      }).catch(function () {
+        setNetBadge('RETE: ERR', 'err');
+      }).finally(function () {
+        isPolling = false;
+        scheduleNextPoll();
+      });
+    }
+
+    function sendAction(payload, onDone) {
+      return fetchJson('/api/action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload || {})
+      }).then(function (data) {
+        setNetBadge('RETE: OK', 'open');
+        if (data.kicked || data.type === 'kicked') {
+          handleKicked();
+          return data;
+        }
+        if (data.state) {
+          applyServerState(data.state);
+        }
+        if (!data.ok && data.message && payload.type !== 'join' && payload.type !== 'claim_host') {
+          showNotice(data.message);
+        }
+        if (typeof onDone === 'function') onDone(data);
+        return data;
+      }).catch(function (err) {
+        setNetBadge('RETE: ERR', 'err');
+        const msg = 'Connessione al server non riuscita. Riprova tra un attimo.';
+        if (payload.type === 'join') {
+          document.getElementById('joinErr').textContent = msg;
+        } else if (payload.type === 'claim_host') {
+          document.getElementById('hostStatusMsg').textContent = msg;
+        } else {
+          showNotice(msg + (err && err.message ? ' (' + err.message + ')' : ''));
+        }
+        if (typeof onDone === 'function') onDone({ ok: false, message: msg });
+        return { ok: false, message: msg };
+      });
+    }
+
+    function joinGame() {
+      const nameInput = document.getElementById('nameInput');
+      const joinErr = document.getElementById('joinErr');
+      const joinBtn = document.getElementById('joinBtn');
+      const name = nameInput.value.trim();
+
+      if (!name) {
+        joinErr.textContent = 'Inserisci un nome.';
+        return;
+      }
+
+      joiningInFlight = true;
+      joinBtn.disabled = true;
+      joinErr.textContent = 'Ingresso in corso...';
+
+      sendAction({ type: 'join', name: name }, function (data) {
+        joiningInFlight = false;
+        joinBtn.disabled = false;
+        if (data && data.ok && data.token) {
+          writeStoredToken(data.token);
+          joinErr.textContent = '';
+        } else if (data && data.type === 'blocked_rejoin') {
+          joinErr.textContent = data.message;
+          alert(data.message);
+        } else if (data && data.message) {
+          joinErr.textContent = data.message;
+        }
+      });
+    }
+
+    function claimHost() {
+      const pinInput = document.getElementById('host-pin-input');
+      const statusMsg = document.getElementById('hostStatusMsg');
+      const btn = document.getElementById('claim-host-btn');
+      const pin = pinInput.value.trim();
+
+      if (!pin) {
+        statusMsg.textContent = 'Inserisci il PIN Host.';
+        return;
+      }
+
+      btn.disabled = true;
+      statusMsg.textContent = 'Verifica PIN in corso...';
+
+      sendAction({ type: 'claim_host', pin: pin }, function (data) {
+        btn.disabled = false;
+        if (data && data.ok && data.hostToken) {
+          hostToken = data.hostToken;
+          pinInput.value = '';
+          statusMsg.textContent = 'Controllo Host attivo.';
+          if (data.state) applyServerState(data.state);
+        } else if (data && data.message) {
+          statusMsg.textContent = data.message;
+        }
+      });
+    }
+
+    function updateSettings() {
+      sendAction({
+        type: 'setSettings',
+        deckMode: document.getElementById('deckMode').value,
+        rankMode: document.getElementById('rankMode').value,
+        discardPoker: document.getElementById('discardPoker').checked
+      });
+    }
+
+    function toggleCard(id) {
+      if (!lastState || lastState.phase !== 'playing' || lastState.turnPlayerId !== lastState.youId) return;
+      if (selectedIds.has(id)) selectedIds.delete(id);
+      else if (selectedIds.size < 4) selectedIds.add(id);
+      renderHand(true);
+    }
+
+    function playSelected() {
+      if (!selectedIds.size) return;
+      const btn = document.getElementById('playBtn');
+      const ids = Array.from(selectedIds);
+      btn.disabled = true;
+
+      sendAction({ type: 'play', cardIds: ids }, function (data) {
+        if (data && data.ok) {
+          selectedIds.clear();
+          lastHandSig = '';
+        }
+        renderHand(true);
+      });
+    }
+
+    function callDoubt() {
+      const btn = document.getElementById('doubtBtn');
+      btn.disabled = true;
+      sendAction({ type: 'doubt' }, function () {
+        setTimeout(function () { btn.disabled = false; }, 400);
+      });
+    }
+
+    function toggleRules(show) {
+      document.getElementById('rulesModal').classList.toggle('active', Boolean(show));
+    }
+
+    function cardHTML(c, selectable) {
+      const isRed = c.suit === '♥' || c.suit === '♦';
+      const sel = (selectable && selectedIds.has(c.id)) ? 'selected' : '';
+      const attr = selectable ? (' data-card-id="' + escapeHtml(c.id) + '"') : '';
+      return '<div class="playing-card ' + (isRed ? 'red ' : '') + sel + '"' + attr + '>' +
+        escapeHtml(c.rank) + '<br>' + escapeHtml(c.suit) + '</div>';
+    }
+
+    function triggerThrowAnim(playAnim) {
+      if (!playAnim || !playAnim.id || playAnim.id === lastPlayAnimId) return;
+      lastPlayAnimId = playAnim.id;
+
+      const box = document.getElementById('throwAnim');
+      if (!box) return;
+      const count = Math.max(1, Number(playAnim.count) || 1);
+      document.getElementById('throwCount').textContent = '×' + count;
+      document.getElementById('throwSub').textContent =
+        (playAnim.playerName || 'Giocatore') + ' lancia ' + count + ' ' +
+        (count === 1 ? 'carta' : 'carte') + ' (' + (playAnim.declaredRank || '') + ')';
+
+      let minis = '';
+      for (let i = 0; i < Math.min(count, 4); i++) {
+        minis += '<div class="throw-mini"></div>';
+      }
+      document.getElementById('throwCards').innerHTML = minis;
+
+      box.classList.remove('show');
+      void box.offsetWidth;
+      box.classList.add('show');
+      if (throwAnimTimer) clearTimeout(throwAnimTimer);
+      throwAnimTimer = setTimeout(function () {
+        box.classList.remove('show');
+      }, 1400);
+    }
+
+    function triggerDoubtBanner(banner) {
+      if (!banner || !banner.id || banner.id === lastDoubtBannerId) return;
+      lastDoubtBannerId = banner.id;
+
+      const box = document.getElementById('doubtBanner');
+      if (!box) return;
+      document.getElementById('doubtBannerName').textContent = banner.doubterName || 'Giocatore';
+      document.getElementById('doubtBannerTarget').textContent = banner.actorName ? ('su ' + banner.actorName) : '';
+
+      box.classList.add('show');
+      if (doubtBannerTimer) clearTimeout(doubtBannerTimer);
+      doubtBannerTimer = setTimeout(function () {
+        box.classList.remove('show');
+      }, 2800);
+    }
+
+    function showPokerPopup(data) {
+      const toast = document.getElementById('pokerToast');
+      if (!toast) return;
+      const count = data.count || 4;
+      const isMine = lastState && data.playerId === lastState.youId;
+      const who = isMine ? 'Hai' : ((data.playerName || 'Un giocatore') + ' ha');
+      document.getElementById('pokerToastTitle').textContent = who + ' un poker di ' + data.rank + '!';
+      document.getElementById('pokerToastBadge').textContent = 'POKER − ' + count;
+
+      const cards = Array.isArray(data.cards) ? data.cards.slice(0, 4) : [];
+      document.getElementById('pokerToastCards').innerHTML = cards.map(function (c) {
+        const isRed = c.suit === '♥' || c.suit === '♦';
+        return '<div class="poker-mini-card ' + (isRed ? 'red' : '') + '">' +
+          escapeHtml(c.rank) + '<br>' + escapeHtml(c.suit) + '</div>';
+      }).join('');
+
+      toast.classList.add('show');
+      if (pokerToastTimer) clearTimeout(pokerToastTimer);
+      pokerToastTimer = setTimeout(function () {
+        toast.classList.remove('show');
+      }, 3200);
+    }
+
+    function updateDoubtCountdown(phase, deadline, windowMs) {
+      const box = document.getElementById('doubtTimerBox');
+      const textEl = document.getElementById('doubtTimerText');
+      const barEl = document.getElementById('doubtBarFill');
+      if (!box || !textEl || !barEl) return;
+
+      if (doubtCountdownInterval) {
+        clearInterval(doubtCountdownInterval);
+        doubtCountdownInterval = null;
+      }
+
+      if (phase !== 'doubt_window' || !deadline) {
+        box.style.display = 'none';
+        return;
+      }
+
+      box.style.display = 'block';
+      const totalMs = Math.max(1000, Number(windowMs) || 6000);
+
+      function tick() {
+        const serverNow = Date.now() + serverOffsetMs;
+        const remainingMs = Math.max(0, Number(deadline) - serverNow);
+        const secondsLeft = Math.ceil(remainingMs / 1000);
+        const pct = Math.max(0, Math.min(100, (remainingMs / totalMs) * 100));
+        textEl.textContent = 'Tempo per DUBITO: ' + secondsLeft + 's';
+        barEl.style.width = pct + '%';
+        if (remainingMs <= 0 && doubtCountdownInterval) {
+          clearInterval(doubtCountdownInterval);
+          doubtCountdownInterval = null;
+        }
+      }
+
+      tick();
+      doubtCountdownInterval = setInterval(tick, 100);
+    }
+
+    function renderPile(count) {
+      const box = document.getElementById('pileVisual');
+      if (!box) return;
+      const safeCount = Math.max(0, Number(count) || 0);
+      const layers = Math.min(safeCount, 7);
+      let html = '';
+      for (let i = 0; i < layers; i++) {
+        const offsetX = (i - (layers - 1) / 2) * 8;
+        const rot = (i - (layers - 1) / 2) * 4;
+        const lift = -i * 1.5;
+        html += '<div class="pile-card" style="transform: translateX(calc(-50% + ' + offsetX + 'px)) translateY(' + lift + 'px) rotate(' + rot + 'deg);"></div>';
+      }
+      box.innerHTML = html;
+
+      if (lastPileCount === null) {
+        lastPileCount = safeCount;
+        return;
+      }
+      if (safeCount !== lastPileCount) {
+        box.classList.remove('pulse');
+        void box.offsetWidth;
+        if (safeCount > 0) box.classList.add('pulse');
+        lastPileCount = safeCount;
+      }
+    }
+
+    function renderHand(forceRebuild) {
+      if (!lastState) return;
+      const hand = Array.isArray(lastState.yourHand) ? lastState.yourHand : [];
+
+      const validMap = Object.create(null);
+      for (let i = 0; i < hand.length; i++) validMap[hand[i].id] = true;
+      selectedIds.forEach(function (id) {
+        if (!validMap[id]) selectedIds.delete(id);
+      });
+
+      const sig = hand.map(function (c) {
+        return c.id + (selectedIds.has(c.id) ? '*' : '');
+      }).join(',');
+
+      if (forceRebuild || sig !== lastHandSig) {
+        lastHandSig = sig;
+        document.getElementById('myHand').innerHTML = hand.map(function (c) {
+          return cardHTML(c, true);
+        }).join('');
+      }
+
+      const isMyTurn = lastState.phase === 'playing' && lastState.turnPlayerId === lastState.youId;
+      document.getElementById('playBtn').disabled = !isMyTurn || selectedIds.size === 0;
+      document.getElementById('myHandBox').classList.toggle('my-turn-box', isMyTurn);
+      document.getElementById('myTurnHint').textContent = isMyTurn
+        ? 'È il tuo turno: seleziona da 1 a 4 carte da tirare.'
+        : (lastState.phase === 'doubt_window' ? 'Finestra DUBITO! in corso...' : 'Attendi il tuo turno.');
+    }
+
+    function renderAdminPanel(s) {
+      const panel = document.getElementById('host-panel');
+      const statusMsg = document.getElementById('hostStatusMsg');
+
+      if (lastIsAdminHost && !s.isAdminHost) {
+        hostToken = null;
+        statusMsg.textContent = 'Controllo Host trasferito a un altro dispositivo.';
+      } else if (s.isAdminHost) {
+        statusMsg.textContent = 'Controllo Host attivo.';
+      }
+
+      panel.style.display = s.isAdminHost ? 'block' : 'none';
+      if (!s.isAdminHost) return;
+
+      const players = Array.isArray(s.players) ? s.players : [];
+      const addBotBtn = document.getElementById('adminAddBotBtn');
+      if (addBotBtn) addBotBtn.disabled = s.phase !== 'lobby' || players.length >= 10;
+
+      const playersSig = players.map(function (p) {
+        return p.id + ':' + p.name + ':' + (p.connected ? 1 : 0) + ':' + (p.isBot ? 1 : 0);
+      }).join('|') + '#' + (s.youId || '');
+
+      if (playersSig !== lastAdminPlayersSig) {
+        lastAdminPlayersSig = playersSig;
+        const box = document.getElementById('players-admin-list');
+        box.innerHTML = '';
+        if (!players.length) {
+          const empty = document.createElement('div');
+          empty.style.opacity = '0.7';
+          empty.style.fontSize = '13px';
+          empty.textContent = 'Nessun giocatore al tavolo.';
+          box.appendChild(empty);
+        } else {
+          players.forEach(function (p) {
+            const row = document.createElement('div');
+            row.className = 'admin-row';
+            const label = document.createElement('span');
+            label.textContent = p.name + (p.isBot ? ' (Bot)' : '') + (p.id === s.youId ? ' (TU)' : '') + (!p.connected && !p.isBot ? ' • offline' : '');
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-sm btn-red';
+            btn.textContent = 'Caccia';
+            if (p.id === s.youId) {
+              btn.disabled = true;
+            } else {
+              btn.onclick = function () {
+                sendAction({ type: 'kick', targetId: p.id });
+              };
+            }
+            row.appendChild(label);
+            row.appendChild(btn);
+            box.appendChild(row);
+          });
+        }
+      }
+
+      const banned = Array.isArray(s.bannedNames) ? s.bannedNames : [];
+      const bannedSig = banned.join('|');
+      if (bannedSig !== lastBannedSig) {
+        lastBannedSig = bannedSig;
+        const bannedBox = document.getElementById('banned-admin-list');
+        bannedBox.innerHTML = '';
+        if (!banned.length) {
+          const emptyB = document.createElement('div');
+          emptyB.style.opacity = '0.7';
+          emptyB.style.fontSize = '13px';
+          emptyB.textContent = 'Nessuno.';
+          bannedBox.appendChild(emptyB);
+        } else {
+          banned.forEach(function (name) {
+            const row = document.createElement('div');
+            row.className = 'admin-row';
+            const label = document.createElement('span');
+            label.textContent = name;
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'btn btn-sm';
+            btn.textContent = 'Riammetti';
+            btn.onclick = function () {
+              sendAction({ type: 'allow_rejoin', name: name });
+            };
+            row.appendChild(label);
+            row.appendChild(btn);
+            bannedBox.appendChild(row);
+          });
+        }
+      }
+    }
+
+    function applyServerState(s) {
+      try {
+        if (!s) return;
+        if (typeof s.serverTime === 'number') {
+          serverOffsetMs = s.serverTime - Date.now();
+        }
+
+        // Gestione riavvio server
+        if (lastBootId && s.bootId && s.bootId !== lastBootId) {
+          hasSeededAnims = false;
+          seenPokerIds.clear();
+          selectedIds.clear();
+          lastHandSig = '';
+          lastAdminPlayersSig = '';
+          lastBannedSig = '';
+          lastPileCount = null;
+          lastPlayAnimId = null;
+          lastDoubtBannerId = null;
+          if (lastIsAdminHost && !s.isAdminHost) {
+            hostToken = null;
+            document.getElementById('hostStatusMsg').textContent = 'Server riavviato: reinserisci il PIN Host.';
+          }
+        }
+
+        if (playerToken && !s.youId && !joiningInFlight) {
+          writeStoredToken('');
+        }
+
+        lastBootId = s.bootId || lastBootId;
+        lastVersion = typeof s.version === 'number' ? s.version : lastVersion;
+        lastState = s;
+
+        const players = Array.isArray(s.players) ? s.players : [];
+        const phase = s.phase || 'lobby';
+        const isJoined = Boolean(s.youId);
+        const isHost = Boolean(s.isHost);
+
+        renderAdminPanel(s);
+        lastIsHost = isHost;
+        lastIsAdminHost = Boolean(s.isAdminHost);
+
+        const prevPhase = lastPhase;
+        lastPhase = phase;
+
+        if (phase === 'lobby' && prevPhase !== 'lobby') {
+          selectedIds.clear();
+          lastHandSig = '';
+          lastPileCount = null;
+          lastPlayAnimId = null;
+          lastDoubtBannerId = null;
+          seenPokerIds.clear();
+          document.getElementById('throwAnim').classList.remove('show');
+          document.getElementById('doubtBanner').classList.remove('show');
+          document.getElementById('pokerToast').classList.remove('show');
+        }
+        if (phase === 'ended' && prevPhase !== 'ended') {
+          selectedIds.clear();
+        }
+
+        // Se è il primo stato ricevuto, memorizza le animazioni già presenti senza riprodurle
+        const pokerEvents = Array.isArray(s.pokerEvents) ? s.pokerEvents : [];
+        if (!hasSeededAnims) {
+          hasSeededAnims = true;
+          if (s.playAnim && s.playAnim.id) lastPlayAnimId = s.playAnim.id;
+          if (s.doubtBanner && s.doubtBanner.id) lastDoubtBannerId = s.doubtBanner.id;
+          for (let i = 0; i < pokerEvents.length; i++) {
+            seenPokerIds.add(pokerEvents[i].id);
+          }
+        } else if (isJoined) {
+          triggerThrowAnim(s.playAnim);
+          triggerDoubtBanner(s.doubtBanner);
+          for (let i = 0; i < pokerEvents.length; i++) {
+            const ev = pokerEvents[i];
+            if (ev && ev.id && !seenPokerIds.has(ev.id)) {
+              seenPokerIds.add(ev.id);
+              showPokerPopup(ev);
+            }
+          }
+        }
+
+        // NON uscire mai da joinScreen finché youId non è valorizzato
+        document.getElementById('joinScreen').classList.toggle('active', !isJoined);
+        document.getElementById('lobbyScreen').classList.toggle('active', isJoined && phase === 'lobby');
+        document.getElementById('gameScreen').classList.toggle('active', isJoined && phase !== 'lobby');
+
+        if (!isJoined) {
+          updateDoubtCountdown('lobby', null, 6000);
+          document.getElementById('revealModal').classList.remove('active');
+          return;
+        }
+
+        if (phase === 'lobby') {
+          updateDoubtCountdown('lobby', null, 6000);
+          document.getElementById('revealModal').classList.remove('active');
+          document.getElementById('lobbyCount').textContent = players.length;
+          document.getElementById('lobbyPlayers').innerHTML = players.map(function (p) {
+            const offlineTag = (!p.connected && !p.isBot) ? '<div class="off-chip">offline</div>' : '';
+            return '<div class="player-pill' + ((!p.connected && !p.isBot) ? ' offline' : '') + '">' +
+              escapeHtml(p.name) + (p.isBot ? ' 🤖' : '') + (p.isHost ? ' 👑' : '') +
+              (p.id === s.youId ? '<span class="you-chip">TU</span>' : '') +
+              offlineTag + '</div>';
+          }).join('');
+          document.getElementById('hostControls').style.display = isHost ? 'block' : 'none';
+          document.getElementById('waitText').style.display = isHost ? 'none' : 'block';
+          document.getElementById('startBtn').disabled = players.length < 3;
+
+          if (s.settings) {
+            const deckEl = document.getElementById('deckMode');
+            const rankEl = document.getElementById('rankMode');
+            const pokerEl = document.getElementById('discardPoker');
+            if (document.activeElement !== deckEl && s.settings.deckMode) deckEl.value = s.settings.deckMode;
+            if (document.activeElement !== rankEl && s.settings.rankMode) rankEl.value = s.settings.rankMode;
+            if (document.activeElement !== pokerEl) pokerEl.checked = Boolean(s.settings.discardPoker);
+          }
+          return;
+        }
+
+        const turnPlayer = players.find(function (p) { return p.id === s.turnPlayerId; }) || null;
+        const turnName = s.turnPlayerName || (turnPlayer ? turnPlayer.name : '—');
+        const isMyTurn = phase === 'playing' && s.turnPlayerId === s.youId;
+        const isBotTurn = phase === 'playing' && Boolean(s.turnIsBot || (turnPlayer && turnPlayer.isBot));
+
+        const turnBanner = document.getElementById('turnBanner');
+        turnBanner.classList.toggle('is-mine', isMyTurn);
+        document.getElementById('turnBannerName').textContent =
+          phase === 'ended' ? (s.winner ? 'Vince ' + s.winner : 'Fine') :
+          (isMyTurn ? ('TOCCA A TE (' + turnName + ')') : turnName);
+        document.getElementById('turnBannerTag').textContent =
+          phase === 'doubt_window' ? 'DUBITO! (6s)' :
+          phase === 'reveal' ? 'VERIFICA' :
+          phase === 'ended' ? 'PARTITA FINITA' :
+          isMyTurn ? 'TIRA LE CARTE' :
+          isBotTurn ? 'BOT IN GIOCO' : 'IN ATTESA';
+
+        document.getElementById('opponents').innerHTML = players.map(function (p) {
+          const active = p.id === s.turnPlayerId && phase !== 'ended';
+          const isYou = p.id === s.youId;
+          const isOffline = !p.connected && !p.isBot;
+          const count = typeof p.cardCount === 'number' ? p.cardCount : 0;
+          return '<div class="player-pill' + (active ? ' turn' : '') + (isOffline ? ' offline' : '') + '">' +
+            (active ? '<div class="turn-chip">TURNO</div>' : '') +
+            '<div>' + escapeHtml(p.name) + (p.isBot ? ' 🤖' : '') + (p.isHost ? ' 👑' : '') +
+            (isYou ? '<span class="you-chip">TU</span>' : '') + '</div>' +
+            '<strong>' + count + ' ' + (count === 1 ? 'carta' : 'carte') + '</strong>' +
+            (isOffline ? '<div class="off-chip">offline</div>' : '') +
+            '</div>';
+        }).join('');
+
+        document.getElementById('currentRank').textContent = s.currentRank || 'A';
+        const pileCount = s.pileCount || 0;
+        document.getElementById('pileCount').textContent = pileCount;
+        renderPile(pileCount);
+        document.getElementById('gameLog').textContent = s.log || '';
+        document.getElementById('myCount').textContent = Array.isArray(s.yourHand) ? s.yourHand.length : 0;
+        updateDoubtCountdown(phase, s.doubtDeadline, s.doubtWindowMs || 6000);
+
+        const canDoubt = phase === 'doubt_window' && s.lastPlay && s.lastPlay.playerId !== s.youId;
+        document.getElementById('doubtArea').style.display = canDoubt ? 'block' : 'none';
+        renderHand(false);
+
+        const modal = document.getElementById('revealModal');
+        if (phase === 'reveal' && s.doubtResult) {
+          modal.classList.add('active');
+          document.getElementById('revealTitle').textContent = s.doubtResult.isTruth ? 'ERA VERO!' : 'BLUFF SCOPERTO!';
+          const revCards = Array.isArray(s.doubtResult.cards) ? s.doubtResult.cards : [];
+          document.getElementById('revealCards').innerHTML = revCards.map(function (c) {
+            return cardHTML(c, false);
+          }).join('');
+          document.getElementById('revealText').textContent =
+            s.doubtResult.loserName + ' prende ' + s.doubtResult.takenCount + ' carte' +
+            (s.doubtResult.discardedText || '') + '.';
+          document.getElementById('restartBtn').style.display = 'none';
+        } else if (phase === 'ended') {
+          modal.classList.add('active');
+          document.getElementById('revealTitle').textContent = 'PARTITA FINITA!';
+          document.getElementById('revealCards').innerHTML = '';
+          document.getElementById('revealText').textContent = 'Ha vinto ' + (s.winner || '—') + '!';
+          document.getElementById('restartBtn').style.display = isHost ? 'inline-block' : 'none';
+        } else {
+          modal.classList.remove('active');
+        }
+      } catch (err) {
+        showNotice('Errore render: ' + (err && err.message ? err.message : err));
+      }
+    }
+
+    document.getElementById('myHand').addEventListener('click', function (ev) {
+      const el = ev.target && ev.target.closest ? ev.target.closest('.playing-card') : null;
+      if (!el) return;
+      const id = el.getAttribute('data-card-id');
+      if (id) toggleCard(id);
+    });
+
+    document.getElementById('nameInput').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        joinGame();
+      }
+    });
+
+    document.getElementById('host-pin-input').addEventListener('keydown', function (ev) {
+      if (ev.key === 'Enter') {
+        ev.preventDefault();
+        claimHost();
+      }
+    });
+
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && !isStopped) {
+        pollState(false);
+      }
+    });
+
+    setNetBadge('RETE: ...', '');
+    fetch('/info', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (info) {
+      if (info && info.qr) {
+        document.getElementById('qrImg').src = info.qr;
+        document.getElementById('qrUrl').textContent = info.url;
+        document.getElementById('qrCard').style.display = 'block';
+      }
+    }).catch(function () {});
+
+    pollState(true);
+  </script>
+</body>
+</html>
