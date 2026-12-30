@@ -689,4 +689,520 @@ function readJsonBody(req) {
       chunks.push(chunk);
     });
 
-    req.on('end', () 
+    req.on('end', () => {
+      if (aborted) return;
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8');
+        resolve(JSON.parse(raw));
+      } catch {
+        reject(new Error('INVALID_JSON'));
+      }
+    });
+
+    req.on('error', (err) => {
+      if (!aborted) reject(err);
+    });
+  });
+}
+
+function getNextBotName() {
+  const used = new Set(state.players.filter((p) => p.isBot).map((p) => p.name));
+  let k = 1;
+  while (used.has(`Bot ${k}`)) k++;
+  return `Bot ${k}`;
+}
+
+async function handleAction(req, res) {
+  let body;
+  try {
+    body = await readJsonBody(req);
+  } catch (err) {
+    if (err && err.message === 'PAYLOAD_TOO_LARGE') {
+      sendJson(res, 413, { ok: false, message: 'Richiesta troppo grande.' });
+      return;
+    }
+    sendJson(res, 400, { ok: false, message: 'JSON non valido.' });
+    return;
+  }
+
+  const type = String(body.type || '').trim();
+  const token = String(req.headers['x-player-token'] || body.token || '').trim();
+  const hostToken = String(req.headers['x-host-token'] || body.hostToken || '').trim();
+
+  if (token && kickedTokens.has(token) && type !== 'claim_host' && type !== 'join') {
+    sendJson(res, 200, {
+      ok: false,
+      type: 'kicked',
+      kicked: true,
+      message: "Sei stato rimosso dal tavolo dall'host."
+    });
+    return;
+  }
+
+  let caller = findPlayerByToken(token);
+  if (caller) {
+    caller.lastSeen = Date.now();
+    if (!caller.connected) {
+      caller.connected = true;
+      bumpVersion();
+    }
+  }
+
+  const isAdminCaller = isAdminHostRequest(hostToken);
+
+  if (type === 'claim_host') {
+    if (verifyHostPin(body.pin)) {
+      state.adminHostToken = crypto.randomBytes(16).toString('hex');
+      state.hostPlayerId = caller ? caller.id : null;
+      bumpVersion();
+      console.log(`[HOST] Controllo acquisito da ${caller ? caller.name : 'pannello esterno'}`);
+      sendJson(res, 200, {
+        ok: true,
+        type: 'host_status',
+        isHost: true,
+        isAdminHost: true,
+        hostToken: state.adminHostToken,
+        message: 'Controllo Host attivo.',
+        state: buildStateFor(caller, state.adminHostToken)
+      });
+    } else {
+      console.log('[HOST] Tentativo PIN fallito');
+      sendJson(res, 200, {
+        ok: false,
+        type: 'host_status',
+        isHost: false,
+        isAdminHost: false,
+        message: 'PIN non valido.'
+      });
+    }
+    return;
+  }
+
+  if (type === 'join') {
+    const name = normalizeName(body.name);
+    if (!name) {
+      sendJson(res, 400, { ok: false, type: 'error', message: 'Inserisci un nome valido.' });
+      return;
+    }
+
+    if (caller && !(token && kickedTokens.has(token))) {
+      if (isAdminCaller) {
+        state.hostPlayerId = caller.id;
+        bumpVersion();
+      }
+      console.log(`[HTTP] join riconnesso: ${caller.name}`);
+      sendJson(res, 200, {
+        ok: true,
+        type: 'joined',
+        playerId: caller.id,
+        name: caller.name,
+        token: caller.token,
+        state: buildStateFor(caller, hostToken)
+      });
+      return;
+    }
+
+    const lower = name.toLowerCase();
+    if (bannedNames.has(lower)) {
+      if (!isAdminCaller) {
+        sendJson(res, 200, {
+          ok: false,
+          type: 'blocked_rejoin',
+          message: "Sei stato rimosso dall'host. Chiedi la riammissione."
+        });
+        return;
+      }
+      bannedNames.delete(lower);
+    }
+
+    const duplicate = state.players.find((p) => p.name.toLowerCase() === lower);
+    if (duplicate) {
+      sendJson(res, 200, {
+        ok: false,
+        type: 'error',
+        message: 'Questo nome è già in uso al tavolo. Scegli un altro nome.'
+      });
+      return;
+    }
+
+    if (state.phase === 'lobby' && state.players.length >= 10) {
+      sendJson(res, 200, {
+        ok: false,
+        type: 'error',
+        message: 'Il tavolo è pieno (max 10 giocatori).'
+      });
+      return;
+    }
+
+    if (state.phase !== 'lobby' && state.players.length >= 10) {
+      sendJson(res, 200, {
+        ok: false,
+        type: 'error',
+        message: 'Partita piena (max 10 giocatori).'
+      });
+      return;
+    }
+
+    const newPlayer = {
+      id: `${Date.now()}-${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      token: crypto.randomBytes(16).toString('hex'),
+      hand: [],
+      connected: true,
+      lastSeen: Date.now(),
+      isBot: false
+    };
+    state.players.push(newPlayer);
+
+    if (isAdminCaller) {
+      state.hostPlayerId = newPlayer.id;
+    } else if (!state.adminHostToken && !state.hostPlayerId) {
+      state.hostPlayerId = newPlayer.id;
+    }
+
+    ensureHost();
+    bumpVersion();
+    console.log(`[HTTP] join nuovo giocatore: ${newPlayer.name}`);
+
+    sendJson(res, 200, {
+      ok: true,
+      type: 'joined',
+      playerId: newPlayer.id,
+      name: newPlayer.name,
+      token: newPlayer.token,
+      state: buildStateFor(newPlayer, hostToken)
+    });
+    return;
+  }
+
+  const authorizedHost = isAuthorizedHost(caller, hostToken);
+
+  if (type === 'setSettings') {
+    if (!authorizedHost) {
+      sendJson(res, 403, { ok: false, message: "Solo l'host può modificare le impostazioni." });
+      return;
+    }
+    if (state.phase !== 'lobby') {
+      sendJson(res, 200, { ok: false, message: 'Impostazioni modificabili solo in lobby.', state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    const deckMode = ['auto', '1', '2'].indexOf(body.deckMode) !== -1 ? body.deckMode : state.settings.deckMode;
+    const rankMode = ['doubt', 'round'].indexOf(body.rankMode) !== -1 ? body.rankMode : state.settings.rankMode;
+    const discardPoker = typeof body.discardPoker === 'boolean' ? body.discardPoker : state.settings.discardPoker;
+    state.settings = { deckMode, rankMode, discardPoker };
+    bumpVersion();
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'addBot' || type === 'add_bot') {
+    if (!authorizedHost) {
+      sendJson(res, 403, { ok: false, message: "Solo l'host può aggiungere bot." });
+      return;
+    }
+    if (state.phase !== 'lobby') {
+      sendJson(res, 200, { ok: false, message: "Puoi aggiungere bot solo in sala d'attesa.", state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    if (state.players.length >= 10) {
+      sendJson(res, 200, { ok: false, message: 'Massimo 10 giocatori raggiunti.', state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    state.players.push({
+      id: `bot-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      name: getNextBotName(),
+      token: null,
+      hand: [],
+      connected: true,
+      lastSeen: Date.now(),
+      isBot: true
+    });
+    bumpVersion();
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'removeBot') {
+    if (!authorizedHost) {
+      sendJson(res, 403, { ok: false, message: "Solo l'host può rimuovere bot." });
+      return;
+    }
+    if (state.phase !== 'lobby') {
+      sendJson(res, 200, { ok: false, message: "Puoi rimuovere i bot solo in sala d'attesa.", state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    for (let i = state.players.length - 1; i >= 0; i--) {
+      if (state.players[i].isBot) {
+        state.players.splice(i, 1);
+        bumpVersion();
+        break;
+      }
+    }
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'start') {
+    if (!authorizedHost) {
+      sendJson(res, 403, { ok: false, message: "Solo l'host può avviare la partita." });
+      return;
+    }
+    if (state.phase !== 'lobby') {
+      sendJson(res, 200, { ok: false, message: 'Partita già in corso.', state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    if (state.players.length < 3) {
+      sendJson(res, 200, { ok: false, message: 'Servono almeno 3 giocatori (o bot).', state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    dealGame();
+    console.log(`[GAME] Partita avviata con ${state.players.length} giocatori`);
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'restart') {
+    if (!authorizedHost) {
+      sendJson(res, 403, { ok: false, message: "Solo l'host può riavviare la partita." });
+      return;
+    }
+    if (state.players.length >= 3) dealGame();
+    else resetToLobby("Giocatori insufficienti: ritorno in sala d'attesa.");
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'play') {
+    if (!caller) {
+      sendJson(res, 401, { ok: false, message: 'Sessione scaduta: rientra al tavolo.' });
+      return;
+    }
+    const result = playCardsForPlayer(caller, body.cardIds);
+    sendJson(res, 200, {
+      ok: result.ok,
+      message: result.message || '',
+      state: buildStateFor(caller, hostToken)
+    });
+    return;
+  }
+
+  if (type === 'doubt') {
+    if (!caller) {
+      sendJson(res, 401, { ok: false, message: 'Sessione scaduta: rientra al tavolo.' });
+      return;
+    }
+    const result = resolveDoubt(caller);
+    sendJson(res, 200, {
+      ok: result.ok,
+      message: result.message || '',
+      state: buildStateFor(caller, hostToken)
+    });
+    return;
+  }
+
+  if (type === 'kick') {
+    if (!isAdminCaller) {
+      sendJson(res, 403, { ok: false, message: 'Serve il controllo Host (PIN).' });
+      return;
+    }
+    const target = state.players.find((p) => p.id === body.targetId);
+    if (!target) {
+      sendJson(res, 200, { ok: false, message: 'Giocatore non trovato.', state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    removePlayer(target, { banIfHuman: !target.isBot, reason: 'kick' });
+    caller = findPlayerByToken(token);
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'allow_rejoin') {
+    if (!isAdminCaller) {
+      sendJson(res, 403, { ok: false, message: 'Serve il controllo Host (PIN).' });
+      return;
+    }
+    const targetName = normalizeName(body.name).toLowerCase();
+    bannedNames.delete(targetName);
+    bumpVersion();
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'reset_lobby') {
+    if (!isAdminCaller) {
+      sendJson(res, 403, { ok: false, message: 'Serve il controllo Host (PIN).' });
+      return;
+    }
+    resetToLobby("L'host ha riportato il tavolo in sala d'attesa.");
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  if (type === 'force_next_turn') {
+    if (!isAdminCaller) {
+      sendJson(res, 403, { ok: false, message: 'Serve il controllo Host (PIN).' });
+      return;
+    }
+    if (state.phase === 'lobby' || state.phase === 'ended') {
+      sendJson(res, 200, { ok: false, message: 'Nessun turno attivo da sbloccare.', state: buildStateFor(caller, hostToken) });
+      return;
+    }
+    clearTimers();
+    state.lastPlay = null;
+    state.doubtBanner = null;
+    state.doubtResult = null;
+    state.revealLoserId = null;
+    if (state.players.length < 2) {
+      resetToLobby("Giocatori insufficienti: ritorno in sala d'attesa.");
+    } else if (!checkWinner()) {
+      state.phase = 'playing';
+      advanceTurn();
+      state.log = "L'host ha sbloccato il turno.";
+      bumpVersion();
+    }
+    sendJson(res, 200, { ok: true, state: buildStateFor(caller, hostToken) });
+    return;
+  }
+
+  sendJson(res, 400, { ok: false, message: 'Azione non riconosciuta.' });
+}
+
+function handleGetState(req, res, urlObj) {
+  const token = String(req.headers['x-player-token'] || urlObj.searchParams.get('token') || '').trim();
+  const hostToken = String(req.headers['x-host-token'] || urlObj.searchParams.get('hostToken') || '').trim();
+  const sinceRaw = urlObj.searchParams.get('since');
+  const bootParam = urlObj.searchParams.get('bootId') || '';
+  const since = sinceRaw !== null && sinceRaw !== '' ? Number(sinceRaw) : NaN;
+
+  if (token && kickedTokens.has(token)) {
+    sendJson(res, 200, {
+      ok: true,
+      kicked: true,
+      bootId: BOOT_ID,
+      version: state.version,
+      serverTime: Date.now()
+    });
+    return;
+  }
+
+  const caller = findPlayerByToken(token);
+  if (caller) {
+    caller.lastSeen = Date.now();
+    if (!caller.connected) {
+      caller.connected = true;
+      bumpVersion();
+    }
+  }
+
+  const isAdmin = isAdminHostRequest(hostToken);
+  const isHost = isAuthorizedHost(caller, hostToken);
+
+  if (bootParam === BOOT_ID && Number.isFinite(since) && since === state.version) {
+    sendJson(res, 200, {
+      ok: true,
+      unchanged: true,
+      kicked: false,
+      bootId: BOOT_ID,
+      version: state.version,
+      serverTime: Date.now(),
+      youId: caller ? caller.id : null,
+      isHost,
+      isAdminHost: isAdmin
+    });
+    return;
+  }
+
+  sendJson(res, 200, Object.assign({ ok: true, unchanged: false, kicked: false }, buildStateFor(caller, hostToken)));
+}
+
+const server = http.createServer((req, res) => {
+  let urlObj;
+  try {
+    urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  } catch {
+    res.writeHead(400, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Richiesta non valida');
+    return;
+  }
+
+  const pathname = urlObj.pathname;
+
+  if (pathname === '/favicon.ico') {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  if (pathname === '/info' && req.method === 'GET') {
+    const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+    const proto = fwdProto === 'https' ? 'https' : 'http';
+    const host = String(req.headers.host || `localhost:${PORT}`);
+    sendJson(res, 200, {
+      ok: true,
+      url: `${proto}://${host}`,
+      phase: state.phase,
+      playersCount: state.players.length,
+      version: state.version
+    });
+    return;
+  }
+
+  if (pathname === '/api/state' && req.method === 'GET') {
+    handleGetState(req, res, urlObj);
+    return;
+  }
+
+  if (pathname === '/api/action' && req.method === 'POST') {
+    handleAction(req, res).catch((err) => {
+      console.error('[ERR] handleAction:', err);
+      if (!res.headersSent) sendJson(res, 500, { ok: false, message: 'Errore interno del server.' });
+    });
+    return;
+  }
+
+  if ((pathname === '/' || pathname === '/index.html') && (req.method === 'GET' || req.method === 'HEAD')) {
+    if (!HTML_PATH) {
+      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+      res.end('File index.html non trovato');
+      return;
+    }
+    fs.readFile(HTML_PATH, (err, content) => {
+      if (err) {
+        res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Errore lettura index.html');
+        return;
+      }
+      res.writeHead(200, {
+        'Content-Type': 'text/html; charset=utf-8',
+        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+        'Pragma': 'no-cache',
+        'Expires': '0'
+      });
+      if (req.method === 'HEAD') res.end();
+      else res.end(content);
+    });
+    return;
+  }
+
+  res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+  res.end('Non trovato');
+});
+
+server.on('clientError', (err, socket) => {
+  if (socket && socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n');
+});
+
+setInterval(cleanupInactivePlayers, 5000);
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`Server Dubito (HTTP) in ascolto sulla porta ${PORT}`);
+  console.log(`File HTML servito: ${HTML_PATH || 'NESSUNO TROVATO'}`);
+  if (HAS_ROOT_HTML && HAS_PUBLIC_HTML) {
+    console.warn('ATTENZIONE: trovati sia index.html sia public/index.html; viene servito index.html nella radice.');
+  }
+  console.log(`HOST_PIN: ${IS_HOST_PIN_FROM_ENV ? 'configurato da variabile ambiente HOST_PIN' : 'fallback predefinito (4 cifre)'}`);
+});
