@@ -7,8 +7,11 @@
   <style>
     * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
     body { margin: 0; background: #0f3d2e; color: #fff; min-height: 100vh; display: flex; flex-direction: column; }
-    .topbar { background: #09261d; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1e634a; }
+    .topbar { background: #09261d; padding: 10px 14px; display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid #1e634a; }
     .brand { font-size: 13px; color: #f4c430; font-weight: 700; }
+    .ws-badge { font-size: 11px; font-weight: 800; padding: 4px 8px; border-radius: 999px; background: #3b2d00; color: #ffeaa7; border: 1px solid #f4c430; }
+    .ws-badge.open { background: #14532d; color: #bbf7d0; border-color: #22c55e; }
+    .ws-badge.err { background: #7f1d1d; color: #fecaca; border-color: #ef4444; }
     .btn { background: #f4c430; color: #111; border: none; border-radius: 10px; padding: 10px 14px; font-weight: 700; font-size: 15px; cursor: pointer; }
     .btn:disabled { opacity: 0.4; cursor: not-allowed; }
     .btn-red { background: #d63031; color: #fff; }
@@ -84,7 +87,10 @@
 <body>
   <div class="topbar">
     <div><strong>DUBITO LAN</strong> <span class="brand">• Contigiano The Games</span></div>
-    <button class="btn btn-dark" style="padding:6px 10px;font-size:13px;" onclick="toggleRules(true)">Regole</button>
+    <div style="display:flex;align-items:center;gap:6px;">
+      <span id="wsBadge" class="ws-badge">WS: ...</span>
+      <button class="btn btn-dark" style="padding:6px 10px;font-size:13px;" onclick="toggleRules(true)">Regole</button>
+    </div>
   </div>
 
   <div id="throwAnim" class="throw-anim" aria-hidden="true">
@@ -248,6 +254,13 @@
     let pendingJoinName = null, pendingHostPin = null;
     const pinInput = document.getElementById('host-pin-input');
 
+    function setWsBadge(text, cls = '') {
+      const el = document.getElementById('wsBadge');
+      if (!el) return;
+      el.textContent = text;
+      el.className = `ws-badge ${cls}`.trim();
+    }
+
     fetch('/info').then(r => r.json()).then(info => {
       if (info && info.qr) {
         document.getElementById('qrImg').src = info.qr;
@@ -258,10 +271,12 @@
 
     function connect() {
       if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+      setWsBadge('WS: ...', '');
       const proto = location.protocol === 'https:' ? 'wss' : 'ws';
       ws = new WebSocket(`${proto}://${location.host}`);
 
       ws.onopen = () => {
+        setWsBadge('WS: OK', 'open');
         if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
         const errEl = document.getElementById('joinErr');
         if (errEl && errEl.textContent === 'Connessione al tavolo...') errEl.textContent = '';
@@ -279,27 +294,4 @@
 
       ws.onmessage = e => {
         let msg;
-        try { msg = JSON.parse(e.data); } catch { return; }
-        if (msg.type === 'error') { document.getElementById('joinErr').textContent = msg.message; return; }
-        if (msg.type === 'state') { lastState = msg; render(msg); return; }
-        if (msg.type === 'poker_discard') { showPokerPopup(msg); return; }
-        handleAdminMessage(msg);
-      };
-
-      ws.onclose = () => {
-        ws = null;
-        if (!reconnectTimer) {
-          reconnectTimer = setTimeout(() => {
-            reconnectTimer = null;
-            connect();
-          }, 1500);
-        }
-      };
-
-      ws.onerror = () => {
-        document.getElementById('joinErr').textContent = 'Connessione al server in corso o interrotta...';
-      };
-    }
-
-    function send(obj) {
- 
+        try { msg = JSON.p
